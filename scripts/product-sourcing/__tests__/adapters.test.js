@@ -88,9 +88,9 @@ test('HTTP client fails closed when robots.txt is unavailable', async () => {
   let calls = 0;
   const client = createHttpClient({
     lookup: (_hostname, _options, callback) => callback(null, [{ address: '93.184.216.34', family: 4 }]),
-    fetchImpl: async () => {
+    publicRequestImpl: async () => {
       calls += 1;
-      return new Response('not found', { status: 404 });
+      return { status: 404, headers: {}, body: 'not found' };
     },
   });
 
@@ -183,175 +183,113 @@ test('HTTP client rejects public URLs whose hostname resolves to a private addre
   );
 });
 
-test('public fallback rejects a Playwright redirect outside the marketplace before extracting content', async () => {
-  let extracted = false;
-  const page = {
-    route: async () => {},
-    goto: async () => ({ status: () => 200 }),
-    url: () => 'https://outside.test/itm/123',
-    title: async () => { extracted = true; return 'outside'; },
-    locator: () => ({ innerText: async () => { extracted = true; return 'outside'; } }),
-    close: async () => {},
-  };
-  const browser = { newPage: async () => page };
-  const checkedUrls = [];
-  const client = { assertPublicUrlAllowed: async (url) => { checkedUrls.push(url); } };
-
-  await assert.rejects(
-    openPublicPage(browser, 'https://www.ebay.com/itm/123', {}, client, {
-      platform: 'ebay', searchOrigin: 'https://www.ebay.com', requireProductUrl: true,
-    }),
-    (error) => error.code === 'PUBLIC_REDIRECT_DENIED',
-  );
-
-  assert.deepEqual(checkedUrls, ['https://www.ebay.com/itm/123', 'https://outside.test/itm/123']);
-  assert.equal(extracted, false);
-});
-
-test('public fallback aborts an off-marketplace redirect before Playwright sends it', async () => {
-  const unsafeUrl = 'https://outside.test/itm/123';
-  const networkRequests = [];
-  let routeHandler;
-  let aborted = false;
-  const page = {
-    route: async (_pattern, handler) => { routeHandler = handler; },
-    goto: async () => {
-      if (!routeHandler) {
-        networkRequests.push(unsafeUrl);
-        return { status: () => 200 };
-      }
-      await routeHandler({
-        request: () => ({ isNavigationRequest: () => true, url: () => unsafeUrl }),
-        abort: async () => { aborted = true; },
-        continue: async () => { networkRequests.push(unsafeUrl); },
-      });
-      if (aborted) throw new Error('net::ERR_FAILED');
-      return { status: () => 200 };
+test('HTTP client pins the validated public DNS address for its network request', async () => {
+  let resolutions = 0;
+  const pins = [];
+  const client = createHttpClient({
+    lookup: (_hostname, _options, callback) => {
+      resolutions += 1;
+      callback(null, [{ address: resolutions <= 2 ? '93.184.216.34' : '127.0.0.1', family: 4 }]);
     },
-    url: () => unsafeUrl,
-    close: async () => {},
-  };
-  const browser = { newPage: async () => page };
-  const checkedUrls = [];
-  const client = { assertPublicUrlAllowed: async (url) => { checkedUrls.push(url); } };
+    publicRequestImpl: async (url, options) => {
+      await new Promise((resolve, reject) => options.lookup(new URL(url).hostname, {}, (error, address, family) => {
+        if (error) reject(error);
+        else { pins.push({ address, family }); resolve(); }
+      }));
+      return { status: 200, headers: {}, body: url.endsWith('/robots.txt') ? 'User-agent: *\nAllow: /' : '<main>safe</main>' };
+    },
+  });
 
-  await assert.rejects(
-    openPublicPage(browser, 'https://www.ebay.com/itm/123', {}, client, {
-      platform: 'ebay', searchOrigin: 'https://www.ebay.com', requireProductUrl: true,
-    }),
-    (error) => error.code === 'PUBLIC_REDIRECT_DENIED',
-  );
+  await client.requestPublic('https://marketplace.test/itm/123');
 
-  assert.equal(aborted, true);
-  assert.deepEqual(networkRequests, []);
-  assert.deepEqual(checkedUrls, ['https://www.ebay.com/itm/123']);
+  assert.equal(resolutions, 2);
+  assert.deepEqual(pins, [
+    { address: '93.184.216.34', family: 4 },
+    { address: '93.184.216.34', family: 4 },
+  ]);
 });
 
-test('public fallback aborts a private-DNS marketplace redirect before Playwright sends it', async () => {
-  const unsafeUrl = 'https://www.ebay.com/itm/456';
-  const networkRequests = [];
+test('HTTP client refuses a robots redirect before any private destination is requested', async () => {
+  const requested = [];
+  const client = createHttpClient({
+    lookup: (hostname, _options, callback) => callback(null, [{
+      address: hostname === 'internal.test' ? '127.0.0.1' : '93.184.216.34', family: 4,
+    }]),
+    publicRequestImpl: async (url) => {
+      requested.push(url);
+      return { status: 302, headers: { location: 'http://internal.test/robots.txt' }, body: '' };
+    },
+  });
+
+  await assert.rejects(
+    client.assertPublicUrlAllowed('https://marketplace.test/itm/123'),
+    (error) => error.code === 'ROBOTS_UNAVAILABLE',
+  );
+  assert.deepEqual(requested, ['https://marketplace.test/robots.txt']);
+});
+
+test('HTTP client stores fetched robots text in its cache', async (t) => {
+  const cacheDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'stellar-haven-robots-cache-'));
+  t.after(() => fsp.rm(cacheDir, { recursive: true, force: true }));
+  const client = createHttpClient({
+    cacheDir,
+    lookup: (_hostname, _options, callback) => callback(null, [{ address: '93.184.216.34', family: 4 }]),
+    publicRequestImpl: async () => ({ status: 200, headers: {}, body: Buffer.from('User-agent: *\nAllow: /') }),
+  });
+
+  await client.getRobots('https://marketplace.test/itm/123');
+
+  const [cacheFile] = await fsp.readdir(path.join(cacheDir, 'robots'));
+  const cached = JSON.parse(await fsp.readFile(path.join(cacheDir, 'robots', cacheFile), 'utf8'));
+  assert.equal(cached.body, 'User-agent: *\nAllow: /');
+});
+
+test('public fallback fulfills only the main document and aborts every subresource', async () => {
+  const actions = [];
   let routeHandler;
-  let aborted = false;
-  let extracted = false;
+  const mainFrame = {};
   const page = {
+    mainFrame: () => mainFrame,
     route: async (_pattern, handler) => { routeHandler = handler; },
     goto: async () => {
       await routeHandler({
-        request: () => ({ isNavigationRequest: () => true, url: () => unsafeUrl }),
-        abort: async () => { aborted = true; },
-        continue: async () => { networkRequests.push(unsafeUrl); },
+        request: () => ({
+          isNavigationRequest: () => true,
+          resourceType: () => 'document',
+          frame: () => mainFrame,
+          url: () => 'https://www.ebay.com/itm/123',
+        }),
+        fulfill: async (response) => { actions.push({ type: 'fulfill', response }); },
+        abort: async () => { actions.push({ type: 'abort-main' }); },
       });
-      if (aborted) throw new Error('net::ERR_FAILED');
+      await routeHandler({
+        request: () => ({
+          isNavigationRequest: () => false,
+          resourceType: () => 'image',
+          frame: () => mainFrame,
+          url: () => 'https://tracker.example/pixel.gif',
+        }),
+        fulfill: async () => { actions.push({ type: 'fulfill-subresource' }); },
+        abort: async () => { actions.push({ type: 'abort-subresource' }); },
+      });
       return { status: () => 200 };
     },
-    url: () => unsafeUrl,
-    title: async () => { extracted = true; return 'private'; },
-    locator: () => ({ innerText: async () => { extracted = true; return 'private'; } }),
-    close: async () => {},
-  };
-  const browser = { newPage: async () => page };
-  const checkedUrls = [];
-  const client = {
-    assertPublicUrlAllowed: async (url) => {
-      checkedUrls.push(url);
-      if (url === unsafeUrl) throw new AdapterError('private redirect', 'PUBLIC_URL_UNSAFE');
-    },
-  };
-
-  await assert.rejects(
-    openPublicPage(browser, 'https://www.ebay.com/itm/123', {}, client, {
-      platform: 'ebay', searchOrigin: 'https://www.ebay.com', requireProductUrl: true,
-    }),
-    (error) => error.code === 'PUBLIC_URL_UNSAFE',
-  );
-
-  assert.equal(aborted, true);
-  assert.deepEqual(networkRequests, []);
-  assert.deepEqual(checkedUrls, ['https://www.ebay.com/itm/123', unsafeUrl]);
-  assert.equal(extracted, false);
-});
-
-test('public fallback rejects a same-origin redirect that is not a marketplace product URL', async () => {
-  const page = {
-    route: async () => {},
-    goto: async () => ({ status: () => 200 }),
-    url: () => 'https://www.ebay.com/sch/i.html?_nkw=case',
-    close: async () => {},
-  };
-  const browser = { newPage: async () => page };
-  const client = { assertPublicUrlAllowed: async () => {} };
-
-  await assert.rejects(
-    openPublicPage(browser, 'https://www.ebay.com/itm/123', {}, client, {
-      platform: 'ebay', searchOrigin: 'https://www.ebay.com', requireProductUrl: true,
-    }),
-    (error) => error.code === 'PUBLIC_REDIRECT_DENIED',
-  );
-});
-
-test('public fallback rejects a Playwright redirect using a non-HTTP protocol', async () => {
-  const page = {
-    route: async () => {},
-    goto: async () => ({ status: () => 200 }),
-    url: () => 'file:///etc/passwd',
-    close: async () => {},
-  };
-  const browser = { newPage: async () => page };
-  const client = { assertPublicUrlAllowed: async () => {} };
-
-  await assert.rejects(
-    openPublicPage(browser, 'https://www.ebay.com/itm/123', {}, client, {
-      platform: 'ebay', searchOrigin: 'https://www.ebay.com', requireProductUrl: true,
-    }),
-    (error) => error.code === 'PUBLIC_URL_UNSAFE',
-  );
-});
-
-test('public fallback rechecks redirect DNS safety before extracting content', async () => {
-  let extracted = false;
-  const page = {
-    route: async () => {},
-    goto: async () => ({ status: () => 200 }),
-    url: () => 'https://private.test/itm/123',
-    title: async () => { extracted = true; return 'private'; },
-    locator: () => ({ innerText: async () => { extracted = true; return 'private'; } }),
+    title: async () => 'Product',
+    locator: () => ({ innerText: async () => 'Product page' }),
     close: async () => {},
   };
   const browser = { newPage: async () => page };
   const client = {
-    assertPublicUrlAllowed: async (url) => {
-      if (url.includes('private.test')) throw new AdapterError('unsafe redirect', 'PUBLIC_URL_UNSAFE');
-    },
+    requestPublic: async () => ({ status: 200, headers: { 'content-type': 'text/html' }, body: '<main>Product</main>' }),
   };
 
-  await assert.rejects(
-    openPublicPage(browser, 'https://www.ebay.com/itm/123', {}, client, {
-      platform: 'ebay', searchOrigin: 'https://www.ebay.com', requireProductUrl: true,
-    }),
-    (error) => error.code === 'PUBLIC_URL_UNSAFE',
-  );
+  await openPublicPage(browser, 'https://www.ebay.com/itm/123', {}, client, {
+    platform: 'ebay', searchOrigin: 'https://www.ebay.com', requireProductUrl: true,
+  });
 
-  assert.equal(extracted, false);
+  assert.equal(actions.filter((action) => action.type === 'fulfill').length, 1);
+  assert.equal(actions.filter((action) => action.type === 'abort-subresource').length, 1);
+  assert.equal(actions.some((action) => action.type === 'fulfill-subresource'), false);
 });
 
 test('a default API adapter persists Browse GETs in its configured run cache', async (t) => {

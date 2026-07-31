@@ -1,6 +1,8 @@
 const crypto = require('node:crypto');
 const dns = require('node:dns');
 const fs = require('node:fs/promises');
+const http = require('node:http');
+const https = require('node:https');
 const path = require('node:path');
 
 const { isPrivateOrReservedAddress } = require('../images');
@@ -8,6 +10,7 @@ const { isPrivateOrReservedAddress } = require('../images');
 const USER_AGENT = 'StellarHavenProductSourcing';
 const REQUEST_TIMEOUT_MS = 15_000;
 const RETRY_DELAYS_MS = [2_000, 4_000];
+const MAX_PUBLIC_REDIRECTS = 5;
 
 class AdapterError extends Error {
   constructor(message, code = 'ADAPTER_ERROR') {
@@ -107,7 +110,42 @@ function assertMarketplaceRedirect(platform, url, searchOrigin, requireProductUr
   return parsed;
 }
 
-function createHttpClient({ cacheDir, fetchImpl = fetch, userAgent = USER_AGENT, clock = () => Date.now(), sleeper = wait, lookup = dns.lookup } = {}) {
+function requestWithPinnedLookup(url, { headers, lookup, signal }) {
+  const parsed = new URL(url);
+  const transport = parsed.protocol === 'https:' ? https : http;
+  return new Promise((resolve, reject) => {
+    const request = transport.request({
+      protocol: parsed.protocol,
+      hostname: parsed.hostname,
+      port: parsed.port || undefined,
+      path: `${parsed.pathname}${parsed.search}`,
+      method: 'GET',
+      headers,
+      lookup,
+      signal,
+    }, (response) => {
+      const chunks = [];
+      response.on('data', (chunk) => chunks.push(chunk));
+      response.on('end', () => resolve({
+        status: response.statusCode || 0,
+        headers: response.headers,
+        body: Buffer.concat(chunks),
+      }));
+    });
+    request.once('error', reject);
+    request.end();
+  });
+}
+
+function createHttpClient({
+  cacheDir,
+  fetchImpl = fetch,
+  publicRequestImpl = requestWithPinnedLookup,
+  userAgent = USER_AGENT,
+  clock = () => Date.now(),
+  sleeper = wait,
+  lookup = dns.lookup,
+} = {}) {
   const robotsByOrigin = new Map();
   let nextRequestAt = null;
 
@@ -176,9 +214,10 @@ function createHttpClient({ cacheDir, fetchImpl = fetch, userAgent = USER_AGENT,
         robotsByOrigin.set(origin, cached.body);
       } else {
         try {
-          const response = await request(robotsUrl, { cache: false });
-          await writeCache('robots', origin, response);
-          robotsByOrigin.set(origin, response.body);
+          const response = await requestPublic(robotsUrl, { skipRobots: true });
+          const body = response.body.toString('utf8');
+          await writeCache('robots', origin, { ...response, body });
+          robotsByOrigin.set(origin, body);
         } catch {
           throw new RobotsUnavailableError(origin);
         }
@@ -189,6 +228,12 @@ function createHttpClient({ cacheDir, fetchImpl = fetch, userAgent = USER_AGENT,
 
   async function assertPublicUrlAllowed(url) {
     const parsed = publicUrl(url);
+    await resolvePublicAddress(parsed);
+    const robots = await getRobots(parsed.href);
+    if (!isAllowedByRobots(parsed.href, robots, userAgent)) throw new RobotsDeniedError(parsed.href);
+  }
+
+  async function resolvePublicAddress(parsed) {
     let addresses;
     try {
       addresses = await lookupAll(parsed.hostname, lookup);
@@ -198,11 +243,42 @@ function createHttpClient({ cacheDir, fetchImpl = fetch, userAgent = USER_AGENT,
     if (!addresses.length || addresses.some(({ address }) => isPrivateOrReservedAddress(address))) {
       throw new AdapterError(`Public host is not safe to access: ${parsed.hostname}`, 'PUBLIC_URL_UNSAFE');
     }
-    const robots = await getRobots(parsed.href);
-    if (!isAllowedByRobots(parsed.href, robots, userAgent)) throw new RobotsDeniedError(parsed.href);
+    return addresses[0];
   }
 
-  return { request, getRobots, assertPublicUrlAllowed };
+  function pinLookup({ address, family }) {
+    return (_hostname, _options, callback) => callback(null, address, family);
+  }
+
+  async function requestPublic(url, { skipRobots = false, validateRedirect = () => {} } = {}) {
+    let current = publicUrl(url);
+    for (let redirects = 0; redirects <= MAX_PUBLIC_REDIRECTS; redirects += 1) {
+      const address = await resolvePublicAddress(current);
+      if (!skipRobots) {
+        const robots = await getRobots(current.href);
+        if (!isAllowedByRobots(current.href, robots, userAgent)) throw new RobotsDeniedError(current.href);
+      }
+      const response = await publicRequestImpl(current.href, {
+        headers: { 'user-agent': userAgent, 'accept-encoding': 'identity' },
+        lookup: pinLookup(address),
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      });
+      const location = response.headers?.location;
+      if (response.status >= 300 && response.status < 400 && location) {
+        if (redirects === MAX_PUBLIC_REDIRECTS) throw new AdapterError('Public page exceeded redirect limit', 'PUBLIC_REDIRECT_DENIED');
+        current = publicUrl(new URL(location, current));
+        validateRedirect(current.href);
+        continue;
+      }
+      if (response.status < 200 || response.status >= 400) {
+        throw new AdapterError(`HTTP ${response.status} for ${current.origin}`, 'HTTP_ERROR');
+      }
+      return { ...response, url: current.href };
+    }
+    throw new AdapterError('Public page exceeded redirect limit', 'PUBLIC_REDIRECT_DENIED');
+  }
+
+  return { request, requestPublic, getRobots, assertPublicUrlAllowed };
 }
 
 function publicCandidate(platform, product, url, ogImage) {
@@ -241,24 +317,33 @@ async function spacePublicRequests(context) {
 }
 
 async function openPublicPage(browser, url, context, client, { platform, searchOrigin, requireProductUrl = false } = {}) {
-  await client.assertPublicUrlAllowed(url);
   await spacePublicRequests(context);
   const page = await browser.newPage({ userAgent: USER_AGENT });
   const permittedOrigin = searchOrigin || new URL(url).origin;
   let blockedNavigationError = null;
+  let fetchedResponse = null;
   try {
     await page.route('**/*', async (route) => {
       const request = route.request();
-      if (!request.isNavigationRequest()) {
-        await route.continue();
+      const isMainDocument = request.isNavigationRequest()
+        && request.resourceType() === 'document'
+        && request.frame() === page.mainFrame();
+      if (!isMainDocument) {
+        await route.abort('blockedbyclient');
         return;
       }
 
       try {
         const targetUrl = request.url();
         assertMarketplaceRedirect(platform, targetUrl, permittedOrigin, requireProductUrl);
-        await client.assertPublicUrlAllowed(targetUrl);
-        await route.continue();
+        fetchedResponse = await client.requestPublic(targetUrl, {
+          validateRedirect: (redirectUrl) => assertMarketplaceRedirect(platform, redirectUrl, permittedOrigin, requireProductUrl),
+        });
+        await route.fulfill({
+          status: fetchedResponse.status,
+          headers: fetchedResponse.headers,
+          body: fetchedResponse.body,
+        });
       } catch (error) {
         blockedNavigationError = error;
         await route.abort('blockedbyclient');
@@ -273,12 +358,9 @@ async function openPublicPage(browser, url, context, client, { platform, searchO
       throw error;
     }
     if (blockedNavigationError) throw blockedNavigationError;
-    const finalUrl = page.url();
-    await client.assertPublicUrlAllowed(finalUrl);
-    assertMarketplaceRedirect(platform, finalUrl, permittedOrigin, requireProductUrl);
     const title = await page.title();
     const body = await page.locator('body').innerText({ timeout: 5_000 });
-    if (!response || response.status() >= 400 || /captcha|sign in|log in|access denied|unusual traffic/i.test(`${title} ${body}`)) {
+    if (!response || !fetchedResponse || fetchedResponse.status >= 400 || /captcha|sign in|log in|access denied|unusual traffic/i.test(`${title} ${body}`)) {
       throw new AdapterError(`Public ${new URL(url).origin} page requires access or verification`, 'PUBLIC_ACCESS_DENIED');
     }
     return page;
