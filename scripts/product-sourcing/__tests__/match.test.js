@@ -25,6 +25,13 @@ test('singularize safely converts cases to case', () => {
   assert.equal(singularize('cases'), 'case');
 });
 
+test('singularize preserves singular s-ending product terms and converts their plurals', () => {
+  assert.equal(singularize('lens'), 'lens');
+  assert.equal(singularize('lenses'), 'lens');
+  assert.equal(singularize('bus'), 'bus');
+  assert.equal(singularize('buses'), 'bus');
+});
+
 test('buildQueries chooses a specific capacity over generic style details', () => {
   const queries = buildQueries({
     title: 'Field Eyepiece Case',
