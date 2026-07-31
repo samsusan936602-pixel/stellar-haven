@@ -14,6 +14,7 @@ const ALLOWED_TEXT_SUBCATEGORIES = new Set([
   'learning-tools',
   'classroom-style',
 ]);
+let defaultOcrRecognizer;
 
 function reason(message) {
   return message;
@@ -96,9 +97,21 @@ function normalizeOcr(result) {
   return { text, watermarkLike, attempted: Boolean(result?.attempted ?? text) };
 }
 
+function getDefaultOcrRecognizer() {
+  if (!defaultOcrRecognizer) {
+    // Load Tesseract only for otherwise-valid production images. Keeping the
+    // module-backed recognizer avoids eagerly loading the OCR dependency.
+    const tesseract = require('tesseract.js');
+    defaultOcrRecognizer = async (bytes) => {
+      const result = await tesseract.recognize(bytes, 'eng', { logger: () => {} });
+      return { text: result?.data?.text || '', attempted: true };
+    };
+  }
+  return defaultOcrRecognizer;
+}
+
 async function runOcr(bytes, ocr) {
-  if (typeof ocr !== 'function') return normalizeOcr();
-  return normalizeOcr(await ocr(bytes));
+  return normalizeOcr(await (ocr || getDefaultOcrRecognizer())(bytes));
 }
 
 /**
@@ -135,7 +148,6 @@ async function inspectImage(source, options = {}) {
     result.dHash = result.fingerprint;
     result.edgeBackground = await inspectEdgeBackground(bytes);
     result.edgeBackgroundUniform = result.edgeBackground.uniform;
-    result.ocr = await runOcr(bytes, options.ocr);
   } catch (error) {
     result.reasons.push(reason(`image decode failed: ${error.message}`));
     return result;
@@ -147,6 +159,21 @@ async function inspectImage(source, options = {}) {
   result.aspectRatio = aspectRatio;
   if (aspectRatio < 0.5 || aspectRatio > 2) result.reasons.push(reason('image aspect ratio must be between 0.5 and 2.0'));
   if (!result.edgeBackgroundUniform) result.reasons.push(reason('image edge background is not uniform'));
+  if (result.reasons.length) {
+    result.ocr = normalizeOcr();
+    return result;
+  }
+
+  try {
+    result.ocr = await runOcr(bytes, options.ocr);
+  } catch (error) {
+    // Fail closed: accepting an image whose text cannot be inspected risks
+    // publishing a watermark or listing overlay.
+    result.ocr = { text: '', watermarkLike: false, attempted: true, failed: true };
+    result.reasons.push(reason(`image OCR failed: ${error.message}`));
+    return result;
+  }
+
   if (result.ocr.watermarkLike) {
     result.reasons.push(reason('image contains watermark-like OCR text'));
   } else if (result.ocr.text && !ALLOWED_TEXT_SUBCATEGORIES.has(options.subcategory)) {
