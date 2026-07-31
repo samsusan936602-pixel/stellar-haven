@@ -1,0 +1,13 @@
+{
+  "itemSummaries": [
+    {
+      "itemId": "123",
+      "title": "Eyepiece Case",
+      "itemWebUrl": "https://www.ebay.com/itm/123",
+      "price": { "value": "39.99", "currency": "USD" },
+      "categories": [{ "categoryName": "Telescope Accessories" }],
+      "image": { "imageUrl": "https://img.example/1.jpg" },
+      "additionalImages": [{ "imageUrl": "https://img.example/2.jpg" }]
+    }
+  ]
+}

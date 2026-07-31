@@ -1,0 +1,267 @@
+const crypto = require('node:crypto');
+const fs = require('node:fs/promises');
+const path = require('node:path');
+
+const USER_AGENT = 'StellarHavenProductSourcing';
+const REQUEST_TIMEOUT_MS = 15_000;
+const RETRY_DELAYS_MS = [2_000, 4_000];
+
+class AdapterError extends Error {
+  constructor(message, code = 'ADAPTER_ERROR') {
+    super(message);
+    this.name = 'AdapterError';
+    this.code = code;
+  }
+}
+
+class RobotsDeniedError extends AdapterError {
+  constructor(url) {
+    super(`robots.txt disallows ${new URL(url).pathname}`, 'ROBOTS_DENIED');
+    this.name = 'RobotsDeniedError';
+  }
+}
+
+function cachePath(cacheDir, namespace, key) {
+  return path.join(cacheDir, namespace, `${crypto.createHash('sha256').update(key).digest('hex')}.json`);
+}
+
+function wait(milliseconds) {
+  return new Promise((resolve) => setTimeout(resolve, milliseconds));
+}
+
+function parseRobots(text, userAgent = USER_AGENT) {
+  const groups = [];
+  let current = null;
+
+  for (const originalLine of String(text).split(/\r?\n/)) {
+    const line = originalLine.split('#', 1)[0].trim();
+    if (!line) continue;
+    const separator = line.indexOf(':');
+    if (separator < 0) continue;
+    const field = line.slice(0, separator).trim().toLowerCase();
+    const value = line.slice(separator + 1).trim();
+    if (field === 'user-agent') {
+      if (!current || current.rules.length) {
+        current = { agents: [], rules: [] };
+        groups.push(current);
+      }
+      current.agents.push(value.toLowerCase());
+    } else if ((field === 'allow' || field === 'disallow') && current && value) {
+      current.rules.push({ type: field, path: value });
+    }
+  }
+
+  const agent = userAgent.toLowerCase();
+  return groups.find((group) => group.agents.includes(agent))
+    || groups.find((group) => group.agents.includes('*'))
+    || { rules: [] };
+}
+
+function isAllowedByRobots(url, robotsText, userAgent = USER_AGENT) {
+  const pathname = new URL(url).pathname;
+  const matching = parseRobots(robotsText, userAgent).rules
+    .filter((rule) => pathname.startsWith(rule.path));
+  if (!matching.length) return true;
+  matching.sort((left, right) => right.path.length - left.path.length);
+  return matching[0].type === 'allow';
+}
+
+function createHttpClient({ cacheDir, fetchImpl = fetch, userAgent = USER_AGENT } = {}) {
+  const robotsByOrigin = new Map();
+
+  async function readCache(namespace, key) {
+    if (!cacheDir) return null;
+    try {
+      return JSON.parse(await fs.readFile(cachePath(cacheDir, namespace, key), 'utf8'));
+    } catch (error) {
+      if (error.code === 'ENOENT') return null;
+      throw error;
+    }
+  }
+
+  async function writeCache(namespace, key, value) {
+    if (!cacheDir) return;
+    const destination = cachePath(cacheDir, namespace, key);
+    await fs.mkdir(path.dirname(destination), { recursive: true });
+    await fs.writeFile(destination, JSON.stringify(value), 'utf8');
+  }
+
+  async function request(url, options = {}) {
+    const method = (options.method || 'GET').toUpperCase();
+    const shouldCache = method === 'GET' && options.cache !== false;
+    if (shouldCache) {
+      const cached = await readCache('http', url);
+      if (cached) return cached;
+    }
+
+    let response;
+    for (let attempt = 0; attempt <= RETRY_DELAYS_MS.length; attempt += 1) {
+      response = await fetchImpl(url, {
+        ...options,
+        headers: { 'user-agent': userAgent, ...(options.headers || {}) },
+        signal: options.signal || AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      });
+      if (![429, 500, 501, 502, 503, 504].includes(response.status) || attempt === RETRY_DELAYS_MS.length) break;
+      await wait(RETRY_DELAYS_MS[attempt]);
+    }
+
+    if (!response.ok) throw new AdapterError(`HTTP ${response.status} for ${new URL(url).origin}`, 'HTTP_ERROR');
+    const body = await response.text();
+    const result = {
+      body,
+      status: response.status,
+      headers: Object.fromEntries(response.headers.entries()),
+    };
+    if (shouldCache) await writeCache('http', url, result);
+    return result;
+  }
+
+  async function getRobots(url) {
+    const origin = new URL(url).origin;
+    if (!robotsByOrigin.has(origin)) {
+      const robotsUrl = new URL('/robots.txt', origin).toString();
+      const cached = await readCache('robots', origin);
+      if (cached) {
+        robotsByOrigin.set(origin, cached.body);
+      } else {
+        try {
+          const response = await request(robotsUrl, { cache: false });
+          await writeCache('robots', origin, response);
+          robotsByOrigin.set(origin, response.body);
+        } catch (error) {
+          if (error.code !== 'HTTP_ERROR') throw error;
+          robotsByOrigin.set(origin, '');
+        }
+      }
+    }
+    return robotsByOrigin.get(origin);
+  }
+
+  async function assertPublicUrlAllowed(url) {
+    const robots = await getRobots(url);
+    if (!isAllowedByRobots(url, robots, userAgent)) throw new RobotsDeniedError(url);
+  }
+
+  return { request, getRobots, assertPublicUrlAllowed };
+}
+
+function publicCandidate(platform, product, url, ogImage) {
+  const offer = Array.isArray(product.offers) ? product.offers[0] : product.offers || {};
+  const productImages = Array.isArray(product.image) ? product.image : [product.image].filter(Boolean);
+  const properties = Array.isArray(product.additionalProperty) ? product.additionalProperty : [];
+  const images = [...productImages, ogImage]
+    .filter(Boolean)
+    .map((image) => ({ url: typeof image === 'string' ? image : image.url, alt: product.name || '' }))
+    .filter((image) => image.url);
+  return {
+    platform,
+    sourceId: String(product.sku || product.mpn || product.productID || url),
+    sourceUrl: url,
+    capturedAt: new Date().toISOString(),
+    title: product.name || '',
+    sku: product.sku || undefined,
+    category: String(product.category || product.name || platform),
+    price: Number(offer.price),
+    currency: offer.priceCurrency || undefined,
+    availability: offer.availability || undefined,
+    specifications: Object.fromEntries(properties.map((property) => [property.name || property.propertyID || 'Property', String(property.value || '')])),
+    materials: Array.isArray(product.material) ? product.material.map(String) : product.material ? [String(product.material)] : [],
+    variants: [],
+    images: images.filter((image, index, array) => array.findIndex((candidate) => candidate.url === image.url) === index),
+    sourceMethod: 'public-page',
+  };
+}
+
+async function spacePublicRequests(context) {
+  const delay = context.config?.platformRequestSpacingMs || 0;
+  const clock = context.publicRequestClock || (context.publicRequestClock = { lastAt: 0 });
+  const remaining = delay - (Date.now() - clock.lastAt);
+  if (remaining > 0) await wait(remaining);
+  clock.lastAt = Date.now();
+}
+
+async function openPublicPage(browser, url, context, client) {
+  await client.assertPublicUrlAllowed(url);
+  await spacePublicRequests(context);
+  const page = await browser.newPage({ userAgent: USER_AGENT });
+  try {
+    const response = await page.goto(url, { waitUntil: 'domcontentloaded', timeout: REQUEST_TIMEOUT_MS });
+    const title = await page.title();
+    const body = await page.locator('body').innerText({ timeout: 5_000 });
+    if (!response || response.status() >= 400 || /captcha|sign in|log in|access denied|unusual traffic/i.test(`${title} ${body}`)) {
+      throw new AdapterError(`Public ${new URL(url).origin} page requires access or verification`, 'PUBLIC_ACCESS_DENIED');
+    }
+    return page;
+  } catch (error) {
+    await page.close();
+    throw error;
+  }
+}
+
+function isMarketplaceProductUrl(platform, href, searchOrigin) {
+  let url;
+  try {
+    url = new URL(href);
+  } catch {
+    return false;
+  }
+  if (url.origin !== searchOrigin) return false;
+  const patterns = {
+    amazon: /\/(?:dp|gp\/product)\//,
+    ebay: /^\/itm\//,
+    etsy: /^\/listing\//,
+  };
+  return patterns[platform]?.test(url.pathname) || false;
+}
+
+async function searchPublicMarketplace({ platform, query, context, client, searchUrl }) {
+  let chromium;
+  try {
+    ({ chromium } = require('playwright'));
+  } catch {
+    throw new AdapterError('Playwright is required for public marketplace fallback', 'PLAYWRIGHT_UNAVAILABLE');
+  }
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const searchPage = await openPublicPage(browser, searchUrl, context, client);
+    const links = await searchPage.locator('a[href]').evaluateAll((anchors) => anchors
+      .map((anchor) => anchor.href)
+      .filter((href) => /^https:\/\//.test(href))
+      .filter((href, index, list) => list.indexOf(href) === index));
+    await searchPage.close();
+    const candidates = [];
+    for (const link of links
+      .filter((href) => isMarketplaceProductUrl(platform, href, new URL(searchUrl).origin))
+      .slice(0, context.config?.candidateLimitPerQuery || 10)) {
+      const page = await openPublicPage(browser, link, context, client);
+      const products = await page.evaluate(() => {
+        const parse = (node) => {
+          try { return JSON.parse(node.textContent || ''); } catch { return null; }
+        };
+        const values = Array.from(document.querySelectorAll('script[type="application/ld+json"]')).map(parse).filter(Boolean);
+        const flattened = values.flatMap((value) => Array.isArray(value) ? value : [value, ...(value['@graph'] || [])]);
+        return flattened.filter((value) => value && (value['@type'] === 'Product' || value['@type']?.includes?.('Product')));
+      });
+      const ogImage = await page.locator('meta[property="og:image"]').getAttribute('content').catch(() => null);
+      await page.close();
+      candidates.push(...products.map((product) => publicCandidate(platform, product, link, ogImage)));
+    }
+    if (!candidates.length) throw new AdapterError(`No structured product data found for ${platform} query "${query}"`, 'NO_STRUCTURED_DATA');
+    return candidates;
+  } finally {
+    await browser.close();
+  }
+}
+
+module.exports = {
+  AdapterError,
+  REQUEST_TIMEOUT_MS,
+  USER_AGENT,
+  RobotsDeniedError,
+  createHttpClient,
+  isAllowedByRobots,
+  isMarketplaceProductUrl,
+  parseRobots,
+  publicCandidate,
+  searchPublicMarketplace,
+};

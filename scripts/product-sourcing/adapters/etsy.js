@@ -1,0 +1,46 @@
+const { createHttpClient, searchPublicMarketplace } = require('./http');
+
+function normalizeEtsyListing(listing, sourceMethod = 'api') {
+  const priceValue = listing.price?.amount !== undefined
+    ? Number(listing.price.amount) / Number(listing.price.divisor || 1)
+    : Number(listing.price);
+  const imageEntries = listing.images || listing.listing_images || [];
+  const category = listing.taxonomy_path?.at(-1) || listing.category_name || listing.title || 'Etsy';
+  return {
+    platform: 'etsy',
+    sourceId: String(listing.listing_id || listing.listingId || ''),
+    sourceUrl: listing.url || `https://www.etsy.com/listing/${listing.listing_id}`,
+    capturedAt: new Date().toISOString(),
+    title: listing.title || '',
+    sku: listing.sku || undefined,
+    category: String(category),
+    price: priceValue,
+    currency: listing.price?.currency_code || listing.currency_code || listing.currency || undefined,
+    availability: listing.state || listing.availability || undefined,
+    specifications: Object.fromEntries((listing.attributes || []).map((attribute) => [attribute.name || attribute.property_name, String(attribute.value || attribute.values?.join(', ') || '')])),
+    materials: (listing.materials || []).map(String),
+    variants: (listing.variations || []).map((variation) => ({ name: variation.property_name || variation.name, options: (variation.values || []).map((value) => String(value.value || value)) })),
+    images: imageEntries.map((entry) => ({ url: entry.url_fullxfull || entry.url_570xN || entry.url, alt: listing.title || '' })).filter((entry) => entry.url),
+    sourceMethod,
+  };
+}
+
+function createEtsyAdapter({ env = process.env, http, publicSearch = searchPublicMarketplace } = {}) {
+  const client = http || createHttpClient();
+  return {
+    platform: 'etsy',
+    async search(query, context = {}) {
+      if (!env.ETSY_API_KEY) {
+        return publicSearch({ platform: 'etsy', query, context, client, searchUrl: `https://www.etsy.com/search?q=${encodeURIComponent(query)}` });
+      }
+      const url = new URL('https://openapi.etsy.com/v3/application/listings/active');
+      url.searchParams.set('keywords', query);
+      url.searchParams.set('limit', String(context.config?.candidateLimitPerQuery || 10));
+      url.searchParams.set('includes', 'Images');
+      const response = await client.request(url.toString(), { headers: { 'x-api-key': env.ETSY_API_KEY } });
+      return (JSON.parse(response.body).results || []).map((listing) => normalizeEtsyListing(listing));
+    },
+  };
+}
+
+module.exports = { createEtsyAdapter, normalizeEtsyListing };

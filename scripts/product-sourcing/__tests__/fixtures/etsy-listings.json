@@ -1,0 +1,17 @@
+{
+  "results": [
+    {
+      "listing_id": 456,
+      "title": "Handmade Eyepiece Case",
+      "url": "https://www.etsy.com/listing/456",
+      "price": { "amount": 4250, "divisor": 100, "currency_code": "USD" },
+      "taxonomy_path": ["Accessories", "Telescope Accessories"],
+      "images": [
+        { "url_fullxfull": "https://img.example/etsy-1.jpg" },
+        { "url_fullxfull": "https://img.example/etsy-2.jpg" }
+      ],
+      "materials": ["canvas"],
+      "state": "active"
+    }
+  ]
+}

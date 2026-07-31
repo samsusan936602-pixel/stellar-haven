@@ -1,0 +1,67 @@
+const { AdapterError, createHttpClient, searchPublicMarketplace } = require('./http');
+
+function image(url, alt) {
+  return url ? { url, alt } : null;
+}
+
+function normalizeEbayItem(item, sourceMethod = 'api') {
+  const images = [
+    image(item.image?.imageUrl, item.title),
+    ...(item.additionalImages || []).map((entry) => image(entry.imageUrl, item.title)),
+  ].filter(Boolean);
+  const category = item.categories?.[0]?.categoryName || item.categoryPath || item.title || 'eBay';
+
+  return {
+    platform: 'ebay',
+    sourceId: String(item.itemId || item.item_id || ''),
+    sourceUrl: item.itemWebUrl || item.item_web_url || '',
+    capturedAt: new Date().toISOString(),
+    title: item.title || '',
+    sku: item.sku || item.itemId || undefined,
+    category: String(category),
+    price: Number(item.price?.value),
+    currency: item.price?.currency || undefined,
+    availability: item.availabilityStatus || item.itemStatus || undefined,
+    specifications: Object.fromEntries((item.localizedAspects || []).map((aspect) => [aspect.name, (aspect.value || aspect.valueName || '').toString()])),
+    materials: [],
+    variants: [],
+    images,
+    sourceMethod,
+  };
+}
+
+function createEbayAdapter({ env = process.env, http, publicSearch = searchPublicMarketplace } = {}) {
+  const client = http || createHttpClient();
+
+  return {
+    platform: 'ebay',
+    async search(query, context = {}) {
+      const clientId = env.EBAY_CLIENT_ID;
+      const clientSecret = env.EBAY_CLIENT_SECRET;
+      if (!clientId || !clientSecret) {
+        return publicSearch({ platform: 'ebay', query, context, client, searchUrl: `https://www.ebay.com/sch/i.html?_nkw=${encodeURIComponent(query)}` });
+      }
+
+      const tokenResponse = await client.request('https://api.ebay.com/identity/v1/oauth2/token', {
+        method: 'POST',
+        cache: false,
+        headers: {
+          authorization: `Basic ${Buffer.from(`${clientId}:${clientSecret}`).toString('base64')}`,
+          'content-type': 'application/x-www-form-urlencoded',
+        },
+        body: 'grant_type=client_credentials&scope=https%3A%2F%2Fapi.ebay.com%2Foauth%2Fapi_scope',
+      });
+      const token = JSON.parse(tokenResponse.body).access_token;
+      if (!token) throw new AdapterError('eBay OAuth response did not include an access token', 'AUTH_ERROR');
+      const url = new URL('https://api.ebay.com/buy/browse/v1/item_summary/search');
+      url.searchParams.set('q', query);
+      url.searchParams.set('limit', String(context.config?.candidateLimitPerQuery || 10));
+      const response = await client.request(url.toString(), {
+        headers: { authorization: `Bearer ${token}` },
+      });
+      return (JSON.parse(response.body).itemSummaries || []).map((item) => normalizeEbayItem(item));
+    },
+  };
+}
+
+module.exports = { createEbayAdapter, normalizeEbayItem };
