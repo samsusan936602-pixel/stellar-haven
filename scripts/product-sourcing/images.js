@@ -97,6 +97,92 @@ async function inspectEdgeBackground(bytes) {
   };
 }
 
+// This is a pixel-variation guard, not semantic recognition. It only catches
+// canvases that have effectively no visual content at all.
+async function inspectPixelContent(bytes) {
+  const { data, info } = await decodeImage(bytes)
+    .resize(96, 96, { fit: 'fill' })
+    .removeAlpha()
+    .raw()
+    .toBuffer({ resolveWithObject: true });
+  const channels = info.channels;
+  const mean = [0, 0, 0];
+  const edgeMean = [0, 0, 0];
+  const pixelCount = info.width * info.height;
+  let edgePixelCount = 0;
+
+  for (let y = 0; y < info.height; y += 1) {
+    for (let x = 0; x < info.width; x += 1) {
+      const offset = ((y * info.width) + x) * channels;
+      mean[0] += data[offset];
+      mean[1] += data[offset + 1] ?? data[offset];
+      mean[2] += data[offset + 2] ?? data[offset];
+      if (x < 2 || x >= info.width - 2 || y < 2 || y >= info.height - 2) {
+        edgeMean[0] += data[offset];
+        edgeMean[1] += data[offset + 1] ?? data[offset];
+        edgeMean[2] += data[offset + 2] ?? data[offset];
+        edgePixelCount += 1;
+      }
+    }
+  }
+  mean[0] /= pixelCount;
+  mean[1] /= pixelCount;
+  mean[2] /= pixelCount;
+  edgeMean[0] /= edgePixelCount;
+  edgeMean[1] /= edgePixelCount;
+  edgeMean[2] /= edgePixelCount;
+
+  let totalDeviation = 0;
+  let maxDeviation = 0;
+  let foregroundCount = 0;
+  let minX = info.width;
+  let maxX = -1;
+  let minY = info.height;
+  let maxY = -1;
+  for (let y = 0; y < info.height; y += 1) {
+    for (let x = 0; x < info.width; x += 1) {
+      const offset = ((y * info.width) + x) * channels;
+      const deviation = Math.sqrt(
+        ((data[offset] - mean[0]) ** 2)
+        + (((data[offset + 1] ?? data[offset]) - mean[1]) ** 2)
+        + (((data[offset + 2] ?? data[offset]) - mean[2]) ** 2),
+      );
+      totalDeviation += deviation;
+      maxDeviation = Math.max(maxDeviation, deviation);
+      const backgroundDistance = Math.sqrt(
+        ((data[offset] - edgeMean[0]) ** 2)
+        + (((data[offset + 1] ?? data[offset]) - edgeMean[1]) ** 2)
+        + (((data[offset + 2] ?? data[offset]) - edgeMean[2]) ** 2),
+      );
+      if (backgroundDistance >= 32) {
+        foregroundCount += 1;
+        minX = Math.min(minX, x);
+        maxX = Math.max(maxX, x);
+        minY = Math.min(minY, y);
+        maxY = Math.max(maxY, y);
+      }
+    }
+  }
+
+  const averageDeviation = totalDeviation / pixelCount;
+  const hasForeground = foregroundCount >= Math.max(16, Math.ceil(pixelCount * 0.005));
+  const foregroundBounds = hasForeground ? { minX, maxX, minY, maxY } : null;
+  const horizontalOffset = hasForeground
+    ? Math.abs(((minX + maxX) / 2) - ((info.width - 1) / 2)) / info.width
+    : null;
+  const verticalOffset = hasForeground
+    ? Math.abs(((minY + maxY) / 2) - ((info.height - 1) / 2)) / info.height
+    : null;
+  return {
+    nearUniform: averageDeviation <= 5 && maxDeviation <= 20,
+    averageDeviation,
+    maxDeviation,
+    foregroundBounds,
+    foregroundCount,
+    grosslyOffCenter: hasForeground && (horizontalOffset > 0.28 || verticalOffset > 0.28),
+  };
+}
+
 function normalizeOcr(result) {
   if (typeof result === 'string') result = { text: result };
   const text = String(result?.text || '').trim();
@@ -156,6 +242,7 @@ async function inspectImage(source, options = {}) {
     result.dHash = result.fingerprint;
     result.edgeBackground = await inspectEdgeBackground(bytes);
     result.edgeBackgroundUniform = result.edgeBackground.uniform;
+    result.pixelContent = await inspectPixelContent(bytes);
   } catch (error) {
     result.reasons.push(reason(`image decode failed: ${error.message}`));
     return result;
@@ -167,6 +254,12 @@ async function inspectImage(source, options = {}) {
   result.aspectRatio = aspectRatio;
   if (aspectRatio < 0.5 || aspectRatio > 2) result.reasons.push(reason('image aspect ratio must be between 0.5 and 2.0'));
   if (!result.edgeBackgroundUniform) result.reasons.push(reason('image edge background is not uniform'));
+  if (result.pixelContent.nearUniform) result.reasons.push(reason('image is a near-uniform canvas with no detectable product content'));
+  // This evaluates contrast geometry only; it cannot identify a product. Print
+  // subcategories may intentionally use an off-center layout, so they are exempt.
+  if (result.pixelContent.grosslyOffCenter && !ALLOWED_TEXT_SUBCATEGORIES.has(options.subcategory)) {
+    result.reasons.push(reason('image foreground bounds are grossly off-center'));
+  }
   if (result.reasons.length) {
     result.ocr = normalizeOcr();
     return result;

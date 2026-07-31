@@ -15,6 +15,68 @@ const {
   writeGallery,
 } = require('../images');
 
+async function solidPixelFixture({ width = 600, height = 600, background = 'white', foreground } = {}) {
+  const image = sharp({
+    create: { width, height, channels: 3, background },
+  });
+  if (!foreground) return image.png().toBuffer();
+  return image.composite([{
+    input: {
+      create: {
+        width: foreground.width,
+        height: foreground.height,
+        channels: 3,
+        background: foreground.color,
+      },
+    },
+    left: foreground.left,
+    top: foreground.top,
+  }]).png().toBuffer();
+}
+
+test('inspectImage rejects a valid-sized near-uniform canvas', async () => {
+  const blankCanvas = await solidPixelFixture();
+
+  const image = await inspectImage(blankCanvas, {
+    minimumImageBytes: 1,
+    minimumImageEdge: 1,
+    ocr: async () => '',
+  });
+
+  assert.equal(image.valid, false);
+  assert.match(image.reasons.join(' '), /near-uniform canvas/);
+});
+
+test('inspectImage rejects a foreground subject that is grossly off-center', async () => {
+  const offCenterSubject = await solidPixelFixture({
+    foreground: { width: 160, height: 160, color: '#244a75', left: 30, top: 30 },
+  });
+
+  const image = await inspectImage(offCenterSubject, {
+    minimumImageBytes: 1,
+    minimumImageEdge: 1,
+    ocr: async () => '',
+  });
+
+  assert.equal(image.valid, false);
+  assert.match(image.reasons.join(' '), /foreground bounds are grossly off-center/);
+});
+
+test('inspectImage allows an off-center layout for documented print-text subcategories', async () => {
+  const offCenterPrint = await solidPixelFixture({
+    foreground: { width: 160, height: 160, color: '#244a75', left: 30, top: 30 },
+  });
+
+  const image = await inspectImage(offCenterPrint, {
+    minimumImageBytes: 1,
+    minimumImageEdge: 1,
+    subcategory: 'star-maps',
+    ocr: async () => ({ text: 'Northern sky chart' }),
+  });
+
+  assert.equal(image.valid, true);
+});
+
 test('inspectImage rejects an undersized image', async () => {
   const image = await inspectImage(
     path.join(__dirname, 'fixtures', 'product-small.png'),
