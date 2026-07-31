@@ -1,11 +1,13 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { EventEmitter } = require('node:events');
 const fs = require('node:fs/promises');
 const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
+const sharp = require('sharp');
 
-const { downloadAndStage, inspectImage, selectGallery } = require('../images');
+const { downloadAndStage, inspectImage, selectGallery, writeGallery } = require('../images');
 
 test('inspectImage rejects an undersized image', async () => {
   const image = await inspectImage(
@@ -15,6 +17,23 @@ test('inspectImage rejects an undersized image', async () => {
 
   assert.equal(image.valid, false);
   assert.match(image.reasons.join(' '), /minimum edge/);
+});
+
+test('inspectImage rejects images exceeding the pixel safety limit before OCR', async () => {
+  const oversized = await sharp({
+    create: { width: 3000, height: 3000, channels: 3, background: 'white' },
+  }).png().toBuffer();
+  let ocrCalls = 0;
+
+  const image = await inspectImage(oversized, {
+    minimumImageBytes: 1,
+    minimumImageEdge: 1,
+    ocr: async () => { ocrCalls += 1; return ''; },
+  });
+
+  assert.equal(image.valid, false);
+  assert.match(image.reasons.join(' '), /pixel limit/);
+  assert.equal(ocrCalls, 0);
 });
 
 test('selectGallery requires two distinct validated image fingerprints', () => {
@@ -86,25 +105,65 @@ test('inspectImage rejects an image when OCR fails', async () => {
 
 test('downloadAndStage never raises the fixed 15MB response limit', async (t) => {
   const stagingDir = await fs.mkdtemp(path.join(os.tmpdir(), 'product-images-'));
-  const server = http.createServer((request, response) => {
-    response.writeHead(200, {
-      'content-type': 'image/png',
-      'content-length': String((16 * 1024 * 1024)),
-    });
-    response.end();
-  });
-  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const originalGet = http.get;
+  http.get = (options, callback) => {
+    const request = new EventEmitter();
+    request.setTimeout = () => {};
+    queueMicrotask(() => callback({
+      statusCode: 200,
+      headers: { 'content-type': 'image/png', 'content-length': String(16 * 1024 * 1024) },
+      resume() {},
+    }));
+    return request;
+  };
   t.after(async () => {
-    await new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+    http.get = originalGet;
     await fs.rm(stagingDir, { recursive: true, force: true });
   });
 
-  const { port } = server.address();
   await assert.rejects(
-    downloadAndStage(`http://127.0.0.1:${port}/oversized.png`, path.join(stagingDir, 'oversized.png'), {
+    downloadAndStage('http://public-image.test/oversized.png', path.join(stagingDir, 'oversized.png'), {
       stagingDir,
       maximumImageBytes: 20 * 1024 * 1024,
+      lookup: (hostname, options, callback) => callback(null, [{ address: '93.184.216.34', family: 4 }]),
     }),
     /15MB limit/,
+  );
+});
+
+test('downloadAndStage rejects a loopback image host before connecting', async (t) => {
+  const stagingDir = await fs.mkdtemp(path.join(os.tmpdir(), 'product-images-'));
+  t.after(() => fs.rm(stagingDir, { recursive: true, force: true }));
+
+  await assert.rejects(
+    downloadAndStage('http://127.0.0.1:1/private.png', path.join(stagingDir, 'private.png'), { stagingDir }),
+    /private or reserved address/,
+  );
+});
+
+test('downloadAndStage rejects a staging destination beneath a symlink', async (t) => {
+  const stagingDir = await fs.mkdtemp(path.join(os.tmpdir(), 'product-images-'));
+  const outsideDir = await fs.mkdtemp(path.join(os.tmpdir(), 'product-outside-'));
+  const linkPath = path.join(stagingDir, 'linked');
+  await fs.symlink(outsideDir, linkPath, 'junction');
+  t.after(async () => {
+    await fs.rm(stagingDir, { recursive: true, force: true });
+    await fs.rm(outsideDir, { recursive: true, force: true });
+  });
+
+  await assert.rejects(
+    downloadAndStage('http://127.0.0.1:1/private.png', path.join(linkPath, 'escaped.png'), { stagingDir }),
+    /symlink/,
+  );
+});
+
+test('writeGallery rejects images not explicitly validated', async (t) => {
+  const stagingDir = await fs.mkdtemp(path.join(os.tmpdir(), 'product-images-'));
+  const fixture = path.join(__dirname, 'fixtures', 'product-valid.png');
+  t.after(() => fs.rm(stagingDir, { recursive: true, force: true }));
+
+  await assert.rejects(
+    writeGallery([{ path: fixture }, { path: fixture }], 'unvalidated-product', { stagingDir }),
+    /two accepted images/,
   );
 });

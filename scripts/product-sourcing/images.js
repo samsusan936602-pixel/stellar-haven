@@ -1,12 +1,16 @@
 const crypto = require('node:crypto');
+const dns = require('node:dns');
+const fsNative = require('node:fs');
 const fs = require('node:fs/promises');
 const http = require('node:http');
 const https = require('node:https');
+const net = require('node:net');
 const path = require('node:path');
 
 const sharp = require('sharp');
 
 const MAX_DOWNLOAD_BYTES = 15 * 1024 * 1024;
+const MAX_IMAGE_PIXELS = 8_000_000;
 const ALLOWED_TEXT_SUBCATEGORIES = new Set([
   'star-maps',
   'journals',
@@ -15,6 +19,10 @@ const ALLOWED_TEXT_SUBCATEGORIES = new Set([
   'classroom-style',
 ]);
 let defaultOcrRecognizer;
+
+function decodeImage(bytes) {
+  return sharp(bytes, { failOn: 'error', limitInputPixels: MAX_IMAGE_PIXELS });
+}
 
 function reason(message) {
   return message;
@@ -42,7 +50,7 @@ function toDHash(pixels) {
 }
 
 async function createDHash(bytes) {
-  const pixels = await sharp(bytes, { failOn: 'error' })
+  const pixels = await decodeImage(bytes)
     .greyscale()
     .resize(17, 16, { fit: 'fill' })
     .raw()
@@ -51,7 +59,7 @@ async function createDHash(bytes) {
 }
 
 async function inspectEdgeBackground(bytes) {
-  const { data, info } = await sharp(bytes, { failOn: 'error' })
+  const { data, info } = await decodeImage(bytes)
     .resize(64, 64, { fit: 'fill' })
     .removeAlpha()
     .raw()
@@ -139,7 +147,7 @@ async function inspectImage(source, options = {}) {
 
   let metadata;
   try {
-    metadata = await sharp(bytes, { failOn: 'error' }).metadata();
+    metadata = await decodeImage(bytes).metadata();
     if (!metadata.format || !metadata.width || !metadata.height) throw new Error('missing decoded metadata');
     result.format = metadata.format;
     result.width = metadata.width;
@@ -216,19 +224,125 @@ function stagingDirectory(config) {
   return path.resolve(directory);
 }
 
-function assertStagedDestination(destination, config) {
-  const root = stagingDirectory(config);
-  const resolvedDestination = path.resolve(destination);
-  if (resolvedDestination !== root && !resolvedDestination.startsWith(`${root}${path.sep}`)) {
-    throw new RangeError('destination must be inside the run staging directory');
-  }
-  return resolvedDestination;
+function isPathInside(root, candidate) {
+  const relative = path.relative(root, candidate);
+  return relative === '' || (!relative.startsWith(`..${path.sep}`) && relative !== '..' && !path.isAbsolute(relative));
 }
 
-function requestImage(url, redirectsRemaining, maximumBytes) {
+async function ensureRealDirectory(directory) {
+  try {
+    const stat = await fs.lstat(directory);
+    if (stat.isSymbolicLink()) throw new RangeError('staging destination cannot traverse a symlink');
+    if (!stat.isDirectory()) throw new RangeError('staging destination parent must be a directory');
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+    await fs.mkdir(directory);
+    return ensureRealDirectory(directory);
+  }
+}
+
+async function resolveStagedDestination(destination, config) {
+  const configuredRoot = stagingDirectory(config);
+  await fs.mkdir(configuredRoot, { recursive: true });
+  const root = await fs.realpath(configuredRoot);
+  const resolvedDestination = path.resolve(destination);
+  if (!isPathInside(configuredRoot, resolvedDestination)) {
+    throw new RangeError('destination must be inside the run staging directory');
+  }
+  const segments = path.relative(configuredRoot, resolvedDestination).split(path.sep).filter(Boolean);
+  const filename = segments.pop();
+  if (!filename) throw new RangeError('destination must name a staged file');
+
+  let parent = root;
+  for (const segment of segments) {
+    parent = path.join(parent, segment);
+    await ensureRealDirectory(parent);
+  }
+  const stagedDestination = path.join(parent, filename);
+  try {
+    if ((await fs.lstat(stagedDestination)).isSymbolicLink()) {
+      throw new RangeError('staging destination cannot be a symlink');
+    }
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+  }
+  return stagedDestination;
+}
+
+async function writeStagedFile(destination, bytes) {
+  const handle = await fs.open(
+    destination,
+    fsNative.constants.O_WRONLY | fsNative.constants.O_CREAT | fsNative.constants.O_TRUNC | (fsNative.constants.O_NOFOLLOW || 0),
+    0o600,
+  );
+  try {
+    await handle.writeFile(bytes);
+  } finally {
+    await handle.close();
+  }
+}
+
+function isPrivateOrReservedAddress(address) {
+  const normalized = address.toLowerCase().replace(/^\[|\]$/g, '');
+  if (net.isIP(normalized) === 4) {
+    const [first, second] = normalized.split('.').map(Number);
+    return first === 0 || first === 10 || first === 127 || first >= 224
+      || (first === 100 && second >= 64 && second <= 127)
+      || (first === 169 && second === 254)
+      || (first === 172 && second >= 16 && second <= 31)
+      || (first === 192 && (second === 0 || second === 168))
+      || (first === 198 && (second === 18 || second === 19))
+      || (first === 203 && second === 0);
+  }
+  if (net.isIP(normalized) === 6) {
+    return normalized === '::' || normalized === '::1'
+      || normalized.startsWith('::ffff:')
+      || /^f[cd]/.test(normalized)
+      || /^fe[89ab]/.test(normalized)
+      || normalized.startsWith('ff')
+      || normalized.startsWith('2001:db8:');
+  }
+  return true;
+}
+
+function lookupAll(hostname, lookup = dns.lookup) {
+  const normalizedHostname = hostname.replace(/^\[|\]$/g, '');
+  if (net.isIP(normalizedHostname)) {
+    return Promise.resolve([{ address: normalizedHostname, family: net.isIP(normalizedHostname) }]);
+  }
+  return new Promise((resolve, reject) => {
+    lookup(normalizedHostname, { all: true, verbatim: true }, (error, addresses, family) => {
+      if (error) return reject(error);
+      if (Array.isArray(addresses)) return resolve(addresses);
+      return resolve([{ address: addresses, family }]);
+    });
+  });
+}
+
+async function resolvePublicAddresses(hostname, lookup) {
+  const addresses = await lookupAll(hostname, lookup);
+  if (!addresses.length || addresses.some(({ address }) => isPrivateOrReservedAddress(address))) {
+    throw new RangeError('image host resolves to a private or reserved address');
+  }
+  return addresses;
+}
+
+async function requestImage(url, redirectsRemaining, maximumBytes, lookup) {
+  const addresses = await resolvePublicAddresses(url.hostname, lookup);
   return new Promise((resolve, reject) => {
     const client = url.protocol === 'https:' ? https : http;
-    const request = client.get(url, (response) => {
+    const safeLookup = (hostname, options, callback) => {
+      const match = addresses.find(({ family }) => !options.family || family === options.family) || addresses[0];
+      callback(null, match.address, match.family);
+    };
+    const request = client.get({
+      protocol: url.protocol,
+      hostname: url.hostname,
+      port: url.port,
+      path: `${url.pathname}${url.search}`,
+      lookup: safeLookup,
+      agent: false,
+    }, (response) => {
       const status = response.statusCode || 0;
       if (status >= 300 && status < 400 && response.headers.location) {
         response.resume();
@@ -240,7 +354,7 @@ function requestImage(url, redirectsRemaining, maximumBytes) {
         } catch (error) {
           return reject(error);
         }
-        return resolve(requestImage(redirect, redirectsRemaining - 1, maximumBytes));
+        return resolve(requestImage(redirect, redirectsRemaining - 1, maximumBytes, lookup));
       }
       if (status < 200 || status >= 300) {
         response.resume();
@@ -276,7 +390,7 @@ function requestImage(url, redirectsRemaining, maximumBytes) {
 
 /** Downloads an image to the current run's staging directory only. */
 async function downloadAndStage(rawUrl, destination, config = {}) {
-  const stagedDestination = assertStagedDestination(destination, config);
+  const stagedDestination = await resolveStagedDestination(destination, config);
   let url;
   try {
     url = new URL(rawUrl);
@@ -289,9 +403,8 @@ async function downloadAndStage(rawUrl, destination, config = {}) {
   if (!Number.isFinite(requestedMaximum) || requestedMaximum <= 0) {
     throw new RangeError('maximumImageBytes must be a positive finite number');
   }
-  const bytes = await requestImage(url, 5, Math.min(requestedMaximum, MAX_DOWNLOAD_BYTES));
-  await fs.mkdir(path.dirname(stagedDestination), { recursive: true });
-  await fs.writeFile(stagedDestination, bytes);
+  const bytes = await requestImage(url, 5, Math.min(requestedMaximum, MAX_DOWNLOAD_BYTES), config.lookup);
+  await writeStagedFile(stagedDestination, bytes);
   return stagedDestination;
 }
 
@@ -308,17 +421,17 @@ async function bytesForGallery(image) {
 async function writeGallery(images, slug, config = {}) {
   const directory = stagingDirectory(config);
   if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/i.test(slug)) throw new TypeError('slug must be a safe filename segment');
-  const accepted = (images || []).filter((image) => image?.valid !== false).slice(0, 2);
+  const accepted = (images || []).filter((image) => image?.valid === true).slice(0, 2);
   if (accepted.length < 2) throw new RangeError('gallery requires two accepted images');
 
-  await fs.mkdir(directory, { recursive: true });
   return Promise.all(accepted.map(async (image, index) => {
-    const outputPath = assertStagedDestination(path.join(directory, `${slug}-${index}.webp`), config);
-    await sharp(await bytesForGallery(image), { failOn: 'error' })
+    const outputPath = await resolveStagedDestination(path.join(directory, `${slug}-${index}.webp`), config);
+    const output = await sharp(await bytesForGallery(image), { failOn: 'error', limitInputPixels: MAX_IMAGE_PIXELS })
       .resize(1600, 1600, { fit: 'contain', background: 'white', withoutEnlargement: true })
       .flatten({ background: 'white' })
       .webp({ quality: 88 })
-      .toFile(outputPath);
+      .toBuffer();
+    await writeStagedFile(outputPath, output);
     return outputPath;
   }));
 }
