@@ -6,7 +6,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 
 const { renderHtmlReport } = require('../report');
-const { parseCommand, redact, runDiscover, runReview, runRollback, runSync } = require('../index');
+const { main, parseCommand, redact, runDiscover, runReview, runRollback, runSync } = require('../index');
 const { stageProductUpdate } = require('../store');
 
 test('renderHtmlReport escapes marketplace titles and includes decision counts', () => {
@@ -26,6 +26,19 @@ test('renderHtmlReport escapes marketplace titles and includes decision counts',
   assert.match(html, /Publish: 1/);
   assert.match(html, /Review: 1/);
   assert.match(html, /Reject: 1/);
+});
+
+test('reports exclude internal staging records without a discovery decision and title', () => {
+  const html = renderHtmlReport({
+    runId: 'run-1',
+    entries: [
+      { slug: 'candidate', title: 'Candidate', platform: 'fixture', score: 78, decision: 'review' },
+      { id: 'product-1', slug: 'internal-stage', stagedImages: ['scope-0.webp'] },
+    ],
+  });
+
+  assert.match(html, /Candidate/);
+  assert.doesNotMatch(html, /internal-stage/);
 });
 
 test('only accepts the four documented command forms', () => {
@@ -185,6 +198,46 @@ test('redacts complete Basic and AWS SigV4 Authorization header values in run er
   assert.match(reportJson, /Authorization: \[redacted\]/);
 });
 
+test('redacts structured authorization fields in manifests, reports, and CLI errors', async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'product-sourcing-structured-auth-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const productsPath = path.join(root, 'products.json');
+  const outputDir = path.join(root, 'output');
+  const basic = 'QWxhZGRpbjpvcGVuIHNlc2FtZQ==';
+  const aws = 'AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20260731/us-east-1/execute-api/aws4_request, SignedHeaders=host;x-amz-date, Signature=deadbeef';
+  const message = `source payload {"authorization":"Basic ${basic}","requestId":"basic"}\nsource payload {"authorization":"${aws}","requestId":"aws"}`;
+  const expected = 'source payload {"authorization":"[redacted]","requestId":"basic"}\nsource payload {"authorization":"[redacted]","requestId":"aws"}';
+  await fs.writeFile(productsPath, JSON.stringify([{
+    id: 'product-1', slug: 'scope', title: 'Scope', category: 'Telescope Accessories',
+    specifications: {}, variants: [], tags: [], images: [],
+  }]));
+
+  const result = await runDiscover({
+    productsPath,
+    outputDir,
+    runId: 'structured-redaction',
+    adapters: [{ platform: 'broken', search: async () => { throw new Error(message); } }],
+  });
+  assert.equal(result.manifest.errors[0].error.message, expected);
+  assert.equal(redact(message), expected);
+
+  const reportDir = path.join(outputDir, 'runs', 'structured-redaction');
+  const reports = await Promise.all(['report.json', 'report.html'].map((name) => fs.readFile(path.join(reportDir, name), 'utf8')));
+  for (const report of reports) {
+    for (const secret of [basic, 'AKIDEXAMPLE', 'SignedHeaders=host', 'Signature=deadbeef']) {
+      assert.doesNotMatch(report, new RegExp(secret));
+    }
+  }
+
+  const cliScript = `const { main } = require(${JSON.stringify(path.join(__dirname, '..', 'index.js'))}); main(['discover'], { runDiscover: async () => { throw new Error(${JSON.stringify(message)}); } });`;
+  const cli = childProcess.spawnSync(process.execPath, ['-e', cliScript], { encoding: 'utf8' });
+  assert.equal(cli.status, 1);
+  assert.match(cli.stderr, /authorization.*\[redacted\]/i);
+  for (const secret of [basic, 'AKIDEXAMPLE', 'SignedHeaders=host', 'Signature=deadbeef']) {
+    assert.doesNotMatch(cli.stderr, new RegExp(secret));
+  }
+});
+
 test('sync publishes only staged publish decisions, restores on a failed build, and leaves a report', async (t) => {
   const project = await temporaryProject(t);
 
@@ -224,4 +277,40 @@ test('review regenerates the newest run reports and rollback rebuilds after rest
   await runRollback(result.runId, { ...project, runBuild: () => ({ status: ++builds === 1 ? 0 : 1 }) });
   assert.equal(builds, 1);
   assert.equal(JSON.parse(await fs.readFile(project.productsPath, 'utf8'))[0].title, 'Old Scope');
+});
+
+test('sync stages only the deterministic highest-scoring publish candidate for each product slug', async (t) => {
+  const project = await temporaryProject(t);
+  const products = JSON.parse(await fs.readFile(project.productsPath, 'utf8'));
+  products[0].specifications = { Diameter: '20 mm' };
+  await fs.writeFile(project.productsPath, JSON.stringify(products));
+  const selected = [];
+  const imageMetadata = [
+    { valid: true, fingerprint: 'a'.repeat(64) },
+    { valid: true, fingerprint: 'b'.repeat(64) },
+  ];
+
+  await runSync({
+    ...project,
+    runId: 'candidate-selection',
+    adapters: [{
+      platform: 'fixture',
+      async search() {
+        return [
+          { platform: 'fixture', sourceId: 'low', title: 'Old Scope', category: 'Telescope Accessories', specifications: {}, variants: [], images: imageMetadata },
+          { platform: 'fixture', sourceId: 'z-high', title: 'Old Scope', category: 'Telescope Accessories', specifications: { Diameter: '20 mm' }, variants: [], images: imageMetadata },
+          { platform: 'fixture', sourceId: 'a-high', title: 'Old Scope', category: 'Telescope Accessories', specifications: { Diameter: '20 mm' }, variants: [], images: imageMetadata },
+        ];
+      },
+    }],
+    stageCandidate: async (run, product, entry) => {
+      selected.push(entry.sourceId);
+      await stageProductUpdate(run, { product: { ...product, title: entry.sourceId } });
+    },
+    runBuild: () => ({ status: 0 }),
+  });
+
+  assert.deepEqual(selected, ['a-high']);
+  const report = JSON.parse(await fs.readFile(path.join(project.outputDir, 'runs', 'candidate-selection', 'report.json'), 'utf8'));
+  assert.ok(report.entries.every((entry) => entry.decision && entry.title));
 });
