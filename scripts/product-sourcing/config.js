@@ -20,6 +20,9 @@ function readInteger(env, name, defaultValue) {
   if (!Number.isInteger(numericValue)) {
     throw new TypeError(`${name} must be an integer`);
   }
+  if (!Number.isSafeInteger(numericValue)) {
+    throw new TypeError(`${name} must be a safe integer`);
+  }
 
   return numericValue;
 }
@@ -91,6 +94,9 @@ function loadConfig(env = process.env) {
   }
   if (platformRequestSpacingMs < 0) {
     throw new RangeError('platform request spacing must not be negative');
+  }
+  if (platformRequestSpacingMs > 2_147_483_647) {
+    throw new RangeError('platform request spacing must be between 0 and 2147483647');
   }
   if (candidateLimitPerQuery < 0) {
     throw new RangeError('candidate limit per query must not be negative');

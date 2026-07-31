@@ -7,6 +7,7 @@
     "build": "next build",
     "start": "next start",
     "lint": "next lint",
+    "test": "node --test scripts/product-sourcing/__tests__/*.test.js",
     "products:discover": "node scripts/product-sourcing/index.js discover",
     "products:sync": "node scripts/product-sourcing/index.js sync --auto",
     "products:review": "node scripts/product-sourcing/index.js review",

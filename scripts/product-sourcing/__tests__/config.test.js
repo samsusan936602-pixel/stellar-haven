@@ -46,3 +46,17 @@ test('loadConfig rejects negative platform timing without creating directories',
     /platform request spacing must not be negative/,
   );
 });
+
+test('loadConfig rejects unsafe integer configuration values', () => {
+  assert.throws(
+    () => loadConfig({ PRODUCT_SOURCE_PUBLISH_THRESHOLD: '9007199254740992' }),
+    /PRODUCT_SOURCE_PUBLISH_THRESHOLD must be a safe integer/,
+  );
+});
+
+test('loadConfig caps platform request spacing at the timer limit', () => {
+  assert.throws(
+    () => loadConfig({ PRODUCT_SOURCE_PLATFORM_REQUEST_SPACING_MS: '2147483648' }),
+    /platform request spacing must be between 0 and 2147483647/,
+  );
+});
