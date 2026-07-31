@@ -322,14 +322,36 @@ function isPrivateOrReservedAddress(address) {
       || (first === 203 && second === 0 && third === 113);
   }
   if (net.isIP(normalized) === 6) {
+    const groups = ipv6Hextets(normalized);
+    const matches = (...prefix) => prefix.every((group, index) => groups[index] === group);
+    const isIpv4Mapped = groups.slice(0, 5).every((group) => group === 0) && groups[5] === 0xffff;
+    const specialPurpose = matches(0x0100, 0, 0, 0) // 100::/64 discard-only
+      || matches(0x0100, 0, 0, 1) // 100:0:0:1::/64 dummy address
+      || matches(0x0064, 0xff9b, 1) // 64:ff9b:1::/48 translation
+      || matches(0x2001, 0) // Teredo
+      || matches(0x2001, 2, 0) // 2001:2::/48 benchmarking
+      || (groups[0] === 0x2001 && (groups[1] & 0xfff0) === 0x0010) // 2001:10::/28 ORCHID
+      || (groups[0] === 0x2001 && (groups[1] & 0xfff0) === 0x0020) // 2001:20::/28 ORCHIDv2
+      || matches(0x2001, 0x0db8) // documentation
+      || matches(0x2002) // deprecated 6to4
+      || (groups[0] === 0x3fff && (groups[1] & 0xf000) === 0) // 3fff::/20 documentation
+      || matches(0x5f00); // 5f00::/16 segment routing
     return normalized === '::' || normalized === '::1'
-      || normalized.startsWith('::ffff:')
+      || normalized.startsWith('::ffff:') || isIpv4Mapped
       || /^f[cd]/.test(normalized)
       || /^fe[89ab]/.test(normalized)
       || normalized.startsWith('ff')
-      || normalized.startsWith('2001:db8:');
+      || specialPurpose;
   }
   return true;
+}
+
+function ipv6Hextets(address) {
+  const [before = '', after = ''] = address.split('::');
+  const left = before ? before.split(':') : [];
+  const right = after ? after.split(':') : [];
+  const groups = [...left, ...Array(Math.max(0, 8 - left.length - right.length)).fill('0'), ...right];
+  return groups.map((group) => Number.parseInt(group || '0', 16));
 }
 
 function lookupAll(hostname, lookup = dns.lookup) {

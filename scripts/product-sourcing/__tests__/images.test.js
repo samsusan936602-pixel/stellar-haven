@@ -197,3 +197,16 @@ test('special-use TEST-NET IPv4 addresses are denied', () => {
   assert.equal(isPrivateOrReservedAddress('198.51.100.1'), true);
   assert.equal(isPrivateOrReservedAddress('203.0.113.1'), true);
 });
+
+test('IPv6 special-purpose ranges are denied', () => {
+  for (const address of [
+    '100::1',
+    '64:ff9b:1::1',
+    '2001:2::1',
+    '2001:20::1',
+    '3fff::1',
+    '5f00::1',
+  ]) {
+    assert.equal(isPrivateOrReservedAddress(address), true, address);
+  }
+});
