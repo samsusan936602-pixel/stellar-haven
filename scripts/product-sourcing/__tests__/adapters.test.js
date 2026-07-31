@@ -114,6 +114,26 @@ test('a default API adapter persists Browse GETs in its configured run cache', a
   assert.ok(fs.readdirSync(path.join(cacheDir, 'http')).length > 0);
 });
 
+test('a shared default adapter selects the cache directory from each search context', async (t) => {
+  const firstCacheDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'stellar-haven-first-run-'));
+  const secondCacheDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'stellar-haven-second-run-'));
+  t.after(() => fsp.rm(firstCacheDir, { recursive: true, force: true }));
+  t.after(() => fsp.rm(secondCacheDir, { recursive: true, force: true }));
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    if (String(url).includes('/oauth2/token')) return new Response('{"access_token":"token"}');
+    return new Response('{"itemSummaries":[]}');
+  };
+  t.after(() => { globalThis.fetch = originalFetch; });
+  const adapter = createEbayAdapter({ env: { EBAY_CLIENT_ID: 'id', EBAY_CLIENT_SECRET: 'secret' } });
+
+  await adapter.search('first case', { cacheDir: firstCacheDir });
+  await adapter.search('second case', { cacheDir: secondCacheDir });
+
+  assert.ok(fs.readdirSync(path.join(firstCacheDir, 'http')).length > 0);
+  assert.ok(fs.readdirSync(path.join(secondCacheDir, 'http')).length > 0);
+});
+
 test('adapters retain an explicit zero candidate limit for API and public searches', async () => {
   const context = { config: { candidateLimitPerQuery: 0 } };
   const urls = [];

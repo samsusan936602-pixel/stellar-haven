@@ -31,10 +31,14 @@ function normalizeEbayItem(item, sourceMethod = 'api') {
 }
 
 function createEbayAdapter({ env = process.env, http, cacheDir, publicSearch = searchPublicMarketplace } = {}) {
-  let client = http;
+  const clientsByCacheDir = new Map();
   const getClient = (context) => {
-    if (!client) client = createHttpClient({ cacheDir: context.cacheDir ?? context.runCacheDir ?? context.config?.cacheDir ?? cacheDir });
-    return client;
+    if (http) return http;
+    const selectedCacheDir = context.cacheDir ?? context.runCacheDir ?? context.config?.cacheDir ?? cacheDir;
+    if (!clientsByCacheDir.has(selectedCacheDir)) {
+      clientsByCacheDir.set(selectedCacheDir, createHttpClient({ cacheDir: selectedCacheDir }));
+    }
+    return clientsByCacheDir.get(selectedCacheDir);
   };
 
   return {
