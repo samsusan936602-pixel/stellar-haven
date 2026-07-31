@@ -68,7 +68,11 @@ function createEbayAdapter({ env = process.env, http, cacheDir, publicSearch = s
       const response = await requestClient.request(url.toString(), {
         headers: { authorization: `Bearer ${token}` },
       });
-      return (JSON.parse(response.body).itemSummaries || []).map((item) => normalizeEbayItem(item));
+      const candidates = (JSON.parse(response.body).itemSummaries || []).map((item) => normalizeEbayItem(item));
+      if (!candidates.length && context.disablePublicFallback !== true && context.allowPublicFallback !== false) {
+        return publicSearch({ platform: 'ebay', query, context, client: requestClient, searchUrl: `https://www.ebay.com/sch/i.html?_nkw=${encodeURIComponent(query)}` });
+      }
+      return candidates;
     },
   };
 }

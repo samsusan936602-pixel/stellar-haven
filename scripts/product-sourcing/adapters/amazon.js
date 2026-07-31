@@ -116,7 +116,11 @@ function createAmazonAdapter({ env = process.env, http, cacheDir, publicSearch =
       });
       const items = JSON.parse(response.body).SearchResult?.Items;
       if (!items) throw new AdapterError('Amazon PA API did not return search items', 'API_ERROR');
-      return items.map((item) => normalizeAmazonItem(item));
+      const candidates = items.map((item) => normalizeAmazonItem(item));
+      if (!candidates.length && context.disablePublicFallback !== true && context.allowPublicFallback !== false) {
+        return publicSearch({ platform: 'amazon', query, context, client: requestClient, searchUrl: `https://www.amazon.com/s?k=${encodeURIComponent(query)}` });
+      }
+      return candidates;
     },
   };
 }

@@ -107,8 +107,8 @@ test('a default API adapter persists Browse GETs in its configured run cache', a
     env: { EBAY_CLIENT_ID: 'id', EBAY_CLIENT_SECRET: 'secret' },
   });
 
-  await adapter.search('eyepiece case', { cacheDir });
-  await adapter.search('eyepiece case', { cacheDir });
+  await adapter.search('eyepiece case', { cacheDir, disablePublicFallback: true });
+  await adapter.search('eyepiece case', { cacheDir, disablePublicFallback: true });
 
   assert.equal(calls.filter((call) => call.url.includes('/item_summary/search')).length, 1);
   assert.ok(fs.readdirSync(path.join(cacheDir, 'http')).length > 0);
@@ -127,15 +127,15 @@ test('a shared default adapter selects the cache directory from each search cont
   t.after(() => { globalThis.fetch = originalFetch; });
   const adapter = createEbayAdapter({ env: { EBAY_CLIENT_ID: 'id', EBAY_CLIENT_SECRET: 'secret' } });
 
-  await adapter.search('first case', { cacheDir: firstCacheDir });
-  await adapter.search('second case', { cacheDir: secondCacheDir });
+  await adapter.search('first case', { cacheDir: firstCacheDir, disablePublicFallback: true });
+  await adapter.search('second case', { cacheDir: secondCacheDir, disablePublicFallback: true });
 
   assert.ok(fs.readdirSync(path.join(firstCacheDir, 'http')).length > 0);
   assert.ok(fs.readdirSync(path.join(secondCacheDir, 'http')).length > 0);
 });
 
 test('adapters retain an explicit zero candidate limit for API and public searches', async () => {
-  const context = { config: { candidateLimitPerQuery: 0 } };
+  const context = { config: { candidateLimitPerQuery: 0 }, disablePublicFallback: true };
   const urls = [];
   const apiClient = {
     async request(url, options = {}) {
@@ -162,4 +162,35 @@ test('adapters retain an explicit zero candidate limit for API and public search
   assert.match(urls.find((entry) => entry.url.includes('etsy.com')).url, /limit=0/);
   assert.equal(JSON.parse(urls.find((entry) => entry.url.includes('amazon.com')).body).ItemCount, 0);
   assert.equal(publicContexts[0].context.config.candidateLimitPerQuery, 0);
+});
+
+test('empty marketplace API results fall back to public search in API-first order', async () => {
+  const apiClient = {
+    async request(url) {
+      if (String(url).includes('/oauth2/token')) return { body: '{"access_token":"token"}' };
+      if (String(url).includes('amazon')) return { body: '{"SearchResult":{"Items":[]}}' };
+      return { body: '{"itemSummaries":[],"results":[]}' };
+    },
+  };
+  const fallbacks = [];
+  const publicSearch = async ({ platform }) => {
+    fallbacks.push(platform);
+    return [{ platform, sourceMethod: 'public-page' }];
+  };
+  const context = { config: { candidateLimitPerQuery: 1 } };
+
+  const ebay = await createEbayAdapter({
+    env: { EBAY_CLIENT_ID: 'id', EBAY_CLIENT_SECRET: 'secret' }, http: apiClient, publicSearch,
+  }).search('case', context);
+  const etsy = await createEtsyAdapter({ env: { ETSY_API_KEY: 'key' }, http: apiClient, publicSearch }).search('case', context);
+  const amazon = await createAmazonAdapter({
+    env: {
+      AMAZON_PAAPI_ACCESS_KEY: 'key', AMAZON_PAAPI_SECRET_KEY: 'secret', AMAZON_PAAPI_PARTNER_TAG: 'tag', AMAZON_PAAPI_REGION: 'us-east-1',
+    },
+    http: apiClient,
+    publicSearch,
+  }).search('case', context);
+
+  assert.deepEqual(fallbacks, ['ebay', 'etsy', 'amazon']);
+  assert.deepEqual([ebay[0].sourceMethod, etsy[0].sourceMethod, amazon[0].sourceMethod], ['public-page', 'public-page', 'public-page']);
 });
