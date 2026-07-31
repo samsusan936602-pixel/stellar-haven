@@ -1,0 +1,301 @@
+const crypto = require('node:crypto');
+const fs = require('node:fs/promises');
+const http = require('node:http');
+const https = require('node:https');
+const path = require('node:path');
+
+const sharp = require('sharp');
+
+const MAX_DOWNLOAD_BYTES = 15 * 1024 * 1024;
+const ALLOWED_TEXT_SUBCATEGORIES = new Set([
+  'star-maps',
+  'journals',
+  'star-charts',
+  'learning-tools',
+  'classroom-style',
+]);
+
+function reason(message) {
+  return message;
+}
+
+async function readImageBytes(source) {
+  if (Buffer.isBuffer(source)) return source;
+  if (source instanceof Uint8Array) return Buffer.from(source);
+  if (typeof source === 'string') return fs.readFile(source);
+  throw new TypeError('image source must be a path or byte buffer');
+}
+
+function toDHash(pixels) {
+  const hash = Buffer.alloc(32);
+  let bit = 0;
+  for (let y = 0; y < 16; y += 1) {
+    for (let x = 0; x < 16; x += 1) {
+      if (pixels[(y * 17) + x] > pixels[(y * 17) + x + 1]) {
+        hash[Math.floor(bit / 8)] |= 1 << (7 - (bit % 8));
+      }
+      bit += 1;
+    }
+  }
+  return hash.toString('hex');
+}
+
+async function createDHash(bytes) {
+  const pixels = await sharp(bytes, { failOn: 'error' })
+    .greyscale()
+    .resize(17, 16, { fit: 'fill' })
+    .raw()
+    .toBuffer();
+  return toDHash(pixels);
+}
+
+async function inspectEdgeBackground(bytes) {
+  const { data, info } = await sharp(bytes, { failOn: 'error' })
+    .resize(64, 64, { fit: 'fill' })
+    .removeAlpha()
+    .raw()
+    .toBuffer({ resolveWithObject: true });
+  const channels = info.channels;
+  const pixels = [];
+
+  for (let y = 0; y < info.height; y += 1) {
+    for (let x = 0; x < info.width; x += 1) {
+      if (x >= 2 && x < info.width - 2 && y >= 2 && y < info.height - 2) continue;
+      const offset = ((y * info.width) + x) * channels;
+      pixels.push([data[offset], data[offset + 1] ?? data[offset], data[offset + 2] ?? data[offset]]);
+    }
+  }
+
+  const mean = [0, 0, 0];
+  for (const pixel of pixels) {
+    mean[0] += pixel[0];
+    mean[1] += pixel[1];
+    mean[2] += pixel[2];
+  }
+  mean[0] /= pixels.length;
+  mean[1] /= pixels.length;
+  mean[2] /= pixels.length;
+
+  const deviations = pixels.map((pixel) => Math.sqrt(
+    ((pixel[0] - mean[0]) ** 2) + ((pixel[1] - mean[1]) ** 2) + ((pixel[2] - mean[2]) ** 2),
+  ));
+  const averageDeviation = deviations.reduce((sum, value) => sum + value, 0) / deviations.length;
+  const maxDeviation = Math.max(...deviations);
+  return {
+    uniform: averageDeviation <= 18 && maxDeviation <= 65,
+    averageDeviation,
+    maxDeviation,
+  };
+}
+
+function normalizeOcr(result) {
+  if (typeof result === 'string') result = { text: result };
+  const text = String(result?.text || '').trim();
+  const watermarkLike = Boolean(result?.watermarkLike)
+    || /(?:watermark|sample|preview|copyright|all rights reserved|https?:\/\/|www\.|@\w{2,}|\b(?:getty|shutterstock|dreamstime|alamy)\b|©)/i.test(text);
+  return { text, watermarkLike, attempted: Boolean(result?.attempted ?? text) };
+}
+
+async function runOcr(bytes, ocr) {
+  if (typeof ocr !== 'function') return normalizeOcr();
+  return normalizeOcr(await ocr(bytes));
+}
+
+/**
+ * Decodes and validates an image from its bytes, without trusting its filename.
+ *
+ * @param {string|Buffer|Uint8Array} source
+ * @param {{minimumImageBytes?: number, minimumImageEdge?: number, subcategory?: string, ocr?: (bytes: Buffer) => Promise<string|{text?: string, watermarkLike?: boolean}>}} [options]
+ */
+async function inspectImage(source, options = {}) {
+  const minimumImageBytes = options.minimumImageBytes ?? 30 * 1024;
+  const minimumImageEdge = options.minimumImageEdge ?? 400;
+  let bytes;
+  try {
+    bytes = await readImageBytes(source);
+  } catch (error) {
+    return { valid: false, reasons: [reason(`could not read image: ${error.message}`)] };
+  }
+
+  const result = {
+    valid: false,
+    bytes: bytes.length,
+    sha256: crypto.createHash('sha256').update(bytes).digest('hex'),
+    reasons: [],
+  };
+
+  let metadata;
+  try {
+    metadata = await sharp(bytes, { failOn: 'error' }).metadata();
+    if (!metadata.format || !metadata.width || !metadata.height) throw new Error('missing decoded metadata');
+    result.format = metadata.format;
+    result.width = metadata.width;
+    result.height = metadata.height;
+    result.fingerprint = await createDHash(bytes);
+    result.dHash = result.fingerprint;
+    result.edgeBackground = await inspectEdgeBackground(bytes);
+    result.edgeBackgroundUniform = result.edgeBackground.uniform;
+    result.ocr = await runOcr(bytes, options.ocr);
+  } catch (error) {
+    result.reasons.push(reason(`image decode failed: ${error.message}`));
+    return result;
+  }
+
+  if (result.bytes < minimumImageBytes) result.reasons.push(reason(`image is below the minimum byte size of ${minimumImageBytes}`));
+  if (Math.min(result.width, result.height) < minimumImageEdge) result.reasons.push(reason(`image is below the minimum edge of ${minimumImageEdge}px`));
+  const aspectRatio = result.width / result.height;
+  result.aspectRatio = aspectRatio;
+  if (aspectRatio < 0.5 || aspectRatio > 2) result.reasons.push(reason('image aspect ratio must be between 0.5 and 2.0'));
+  if (!result.edgeBackgroundUniform) result.reasons.push(reason('image edge background is not uniform'));
+  if (result.ocr.watermarkLike && !ALLOWED_TEXT_SUBCATEGORIES.has(options.subcategory)) {
+    result.reasons.push(reason('image contains watermark-like OCR text'));
+  }
+
+  result.valid = result.reasons.length === 0;
+  return result;
+}
+
+function hammingDistance(left, right) {
+  if (left === right) return 0;
+  if (!/^[a-f\d]{64}$/i.test(left || '') || !/^[a-f\d]{64}$/i.test(right || '')) return Infinity;
+  let distance = 0;
+  for (let index = 0; index < left.length; index += 1) {
+    let value = Number.parseInt(left[index], 16) ^ Number.parseInt(right[index], 16);
+    while (value) {
+      distance += value & 1;
+      value >>>= 1;
+    }
+  }
+  return distance;
+}
+
+/** Selects the requested number of valid, perceptually distinct images. */
+function selectGallery(images, minimumDistinctImages = 2) {
+  const selected = [];
+  for (const image of images || []) {
+    if (!image?.valid || !image.fingerprint) continue;
+    if (selected.some((existing) => hammingDistance(existing.fingerprint, image.fingerprint) <= 4)) continue;
+    selected.push(image);
+    if (selected.length === minimumDistinctImages) return selected;
+  }
+  return [];
+}
+
+function stagingDirectory(config) {
+  const directory = config?.stagingDir || config?.runStagingDir;
+  if (!directory) throw new TypeError('config.stagingDir is required');
+  return path.resolve(directory);
+}
+
+function assertStagedDestination(destination, config) {
+  const root = stagingDirectory(config);
+  const resolvedDestination = path.resolve(destination);
+  if (resolvedDestination !== root && !resolvedDestination.startsWith(`${root}${path.sep}`)) {
+    throw new RangeError('destination must be inside the run staging directory');
+  }
+  return resolvedDestination;
+}
+
+function requestImage(url, redirectsRemaining, maximumBytes) {
+  return new Promise((resolve, reject) => {
+    const client = url.protocol === 'https:' ? https : http;
+    const request = client.get(url, (response) => {
+      const status = response.statusCode || 0;
+      if (status >= 300 && status < 400 && response.headers.location) {
+        response.resume();
+        if (redirectsRemaining === 0) return reject(new Error('image request exceeded five redirects'));
+        let redirect;
+        try {
+          redirect = new URL(response.headers.location, url);
+          if (!['http:', 'https:'].includes(redirect.protocol)) throw new Error('redirect uses a non-http URL');
+        } catch (error) {
+          return reject(error);
+        }
+        return resolve(requestImage(redirect, redirectsRemaining - 1, maximumBytes));
+      }
+      if (status < 200 || status >= 300) {
+        response.resume();
+        return reject(new Error(`image request failed with HTTP ${status}`));
+      }
+      const contentType = String(response.headers['content-type'] || '');
+      if (!/^image\//i.test(contentType)) {
+        response.resume();
+        return reject(new TypeError('image response must have an image/* content type'));
+      }
+      const contentLength = Number(response.headers['content-length']);
+      if (Number.isFinite(contentLength) && contentLength > maximumBytes) {
+        response.resume();
+        return reject(new RangeError('image response exceeds the 15MB limit'));
+      }
+      const chunks = [];
+      let total = 0;
+      response.on('data', (chunk) => {
+        total += chunk.length;
+        if (total > maximumBytes) {
+          request.destroy(new RangeError('image response exceeds the 15MB limit'));
+          return;
+        }
+        chunks.push(chunk);
+      });
+      response.on('end', () => resolve(Buffer.concat(chunks)));
+      response.on('error', reject);
+    });
+    request.setTimeout(15_000, () => request.destroy(new Error('image request timed out')));
+    request.on('error', reject);
+  });
+}
+
+/** Downloads an image to the current run's staging directory only. */
+async function downloadAndStage(rawUrl, destination, config = {}) {
+  const stagedDestination = assertStagedDestination(destination, config);
+  let url;
+  try {
+    url = new URL(rawUrl);
+  } catch {
+    throw new TypeError('image URL must be absolute');
+  }
+  if (!['http:', 'https:'].includes(url.protocol)) throw new TypeError('image URL must use http or https');
+
+  const bytes = await requestImage(url, 5, config.maximumImageBytes ?? MAX_DOWNLOAD_BYTES);
+  await fs.mkdir(path.dirname(stagedDestination), { recursive: true });
+  await fs.writeFile(stagedDestination, bytes);
+  return stagedDestination;
+}
+
+async function bytesForGallery(image) {
+  if (Buffer.isBuffer(image)) return image;
+  if (image instanceof Uint8Array) return Buffer.from(image);
+  if (typeof image === 'string') return fs.readFile(image);
+  if (image?.path) return fs.readFile(image.path);
+  if (image?.stagedPath) return fs.readFile(image.stagedPath);
+  throw new TypeError('gallery image must be a path, byte buffer, or staged image');
+}
+
+/** Writes accepted images as a normalized two-image WebP gallery in staging. */
+async function writeGallery(images, slug, config = {}) {
+  const directory = stagingDirectory(config);
+  if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/i.test(slug)) throw new TypeError('slug must be a safe filename segment');
+  const accepted = (images || []).filter((image) => image?.valid !== false).slice(0, 2);
+  if (accepted.length < 2) throw new RangeError('gallery requires two accepted images');
+
+  await fs.mkdir(directory, { recursive: true });
+  return Promise.all(accepted.map(async (image, index) => {
+    const outputPath = assertStagedDestination(path.join(directory, `${slug}-${index}.webp`), config);
+    await sharp(await bytesForGallery(image), { failOn: 'error' })
+      .resize(1600, 1600, { fit: 'contain', background: 'white', withoutEnlargement: true })
+      .flatten({ background: 'white' })
+      .webp({ quality: 88 })
+      .toFile(outputPath);
+    return outputPath;
+  }));
+}
+
+module.exports = {
+  ALLOWED_TEXT_SUBCATEGORIES,
+  MAX_DOWNLOAD_BYTES,
+  downloadAndStage,
+  hammingDistance,
+  inspectImage,
+  selectGallery,
+  writeGallery,
+};
