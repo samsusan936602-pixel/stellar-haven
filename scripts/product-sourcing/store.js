@@ -81,14 +81,64 @@ async function fileExists(location) {
   }
 }
 
-function runPaths(config, runId) {
+function normalizedPath(location) {
+  return path.normalize(path.resolve(location)).toLowerCase();
+}
+
+async function ensureRealDirectory(directory, create) {
+  const absolute = path.resolve(directory);
+  const missing = [];
+  let current = absolute;
+  while (true) {
+    try {
+      const stat = await fs.lstat(current);
+      if (stat.isSymbolicLink()) throw new RangeError('run path must not traverse a symbolic link or junction');
+      if (!stat.isDirectory()) throw new RangeError('run path component must be a directory');
+      const resolved = await fs.realpath(current);
+      if (normalizedPath(resolved) !== normalizedPath(current)) {
+        throw new RangeError('run path must not traverse a symbolic link or junction');
+      }
+      break;
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+      missing.unshift(current);
+      const parent = path.dirname(current);
+      if (parent === current) throw error;
+      current = parent;
+    }
+  }
+  if (!create && missing.length) throw new Error(`run directory does not exist: ${absolute}`);
+  for (const location of missing) {
+    await fs.mkdir(location);
+    const stat = await fs.lstat(location);
+    if (stat.isSymbolicLink() || !stat.isDirectory()) {
+      throw new RangeError('run path must not traverse a symbolic link or junction');
+    }
+  }
+  const resolved = await fs.realpath(absolute);
+  if (normalizedPath(resolved) !== normalizedPath(absolute)) {
+    throw new RangeError('run path must not traverse a symbolic link or junction');
+  }
+  return absolute;
+}
+
+async function runPaths(config, runId, { create = false } = {}) {
   assertSafeRunId(runId);
   if (!config?.runsDir || !config?.productsPath || !config?.productImagesDir) {
     throw new TypeError('config must include runsDir, productsPath, and productImagesDir');
   }
-  const runsDir = path.resolve(config.runsDir);
+  const runsDir = await ensureRealDirectory(config.runsDir, create);
   const runDir = path.resolve(runsDir, runId);
   if (!isInside(runsDir, runDir)) throw new RangeError('run directory must be inside runsDir');
+  if (create) {
+    try {
+      await fs.mkdir(runDir);
+    } catch (error) {
+      if (error.code === 'EEXIST') throw new Error(`run already exists: ${runId}`);
+      throw error;
+    }
+  }
+  await ensureRealDirectory(runDir, false);
   return {
     config,
     runId,
@@ -106,10 +156,9 @@ async function writeManifest(run) {
 /** Creates an isolated run directory and its immutable initial manifest. */
 async function createRun(config, options = {}) {
   const runId = options.runId || uniqueRunId();
-  const run = runPaths(config, runId);
-  await fs.mkdir(run.stagingDir, { recursive: true });
-  await fs.mkdir(run.backupDir, { recursive: true });
-  if (await fileExists(run.manifestPath)) throw new Error(`run already exists: ${runId}`);
+  const run = await runPaths(config, runId, { create: true });
+  await ensureRealDirectory(run.stagingDir, true);
+  await ensureRealDirectory(run.backupDir, true);
   run.manifest = {
     version: 1,
     runId,
@@ -138,6 +187,73 @@ async function readProducts(productsPath) {
   const products = JSON.parse(contents);
   if (!Array.isArray(products)) throw new TypeError('products.json must contain an array');
   return products;
+}
+
+async function catalogFingerprint(productsPath) {
+  const contents = await fs.readFile(productsPath);
+  return crypto.createHash('sha256').update(contents).digest('hex');
+}
+
+function catalogLockPath(run) {
+  return path.join(path.resolve(run.config.runsDir), 'catalog.lock');
+}
+
+async function readCatalogLock(run) {
+  const location = catalogLockPath(run);
+  try {
+    const stat = await fs.lstat(location);
+    if (stat.isSymbolicLink()) throw new RangeError('catalog lock cannot be a symbolic link');
+    if (!stat.isFile()) throw new Error('catalog lock is not a file');
+    const lock = JSON.parse(await fs.readFile(location, 'utf8'));
+    if (!lock?.runId || typeof lock.runId !== 'string') throw new Error('catalog lock is invalid');
+    return lock;
+  } catch (error) {
+    if (error.code === 'ENOENT') return undefined;
+    throw error;
+  }
+}
+
+async function acquireCatalogLock(run) {
+  const location = catalogLockPath(run);
+  try {
+    const handle = await fs.open(location, 'wx', 0o600);
+    try {
+      await handle.writeFile(JSON.stringify({ runId: run.runId, createdAt: new Date().toISOString() }));
+    } finally {
+      await handle.close();
+    }
+  } catch (error) {
+    if (error.code !== 'EEXIST') throw error;
+    const lock = await readCatalogLock(run);
+    if (lock?.runId !== run.runId) throw new Error(`catalog is locked by run ${lock?.runId || 'unknown'}`);
+  }
+  run.manifest.catalogLock = { runId: run.runId };
+}
+
+async function releaseCatalogLock(run) {
+  const lock = await readCatalogLock(run);
+  if (!lock) return;
+  if (lock.runId !== run.runId) throw new Error(`catalog lock is owned by run ${lock.runId}`);
+  await fs.rm(catalogLockPath(run), { force: true });
+  if (run.manifest.catalogLock) run.manifest.catalogLock.releasedAt = new Date().toISOString();
+}
+
+async function ensureCatalogVersion(run) {
+  const fingerprint = await catalogFingerprint(run.config.productsPath);
+  if (!run.manifest.catalogFingerprint) {
+    run.manifest.catalogFingerprint = fingerprint;
+    return;
+  }
+  if (run.manifest.catalogFingerprint !== fingerprint) {
+    throw new Error('catalog changed since staging');
+  }
+}
+
+async function markCatalogConflict(run, error) {
+  run.manifest.status = 'conflicted';
+  run.manifest.errors.push({ message: error.message });
+  await releaseCatalogLock(run);
+  await writeManifest(run);
 }
 
 function replaceProduct(products, product) {
@@ -188,6 +304,13 @@ async function stageProductUpdate(run, update) {
     throw new Error(`cannot stage a run with status ${run.manifest.status}`);
   }
 
+  await acquireCatalogLock(run);
+  try {
+    await ensureCatalogVersion(run);
+  } catch (error) {
+    await markCatalogConflict(run, error);
+    throw error;
+  }
   const publicProducts = await readProducts(run.config.productsPath);
   const stagedProductsPath = path.join(run.stagingDir, run.manifest.products.staged);
   const currentProducts = run.manifest.status === 'staged' && await fileExists(stagedProductsPath)
@@ -288,6 +411,13 @@ async function publishRun(run) {
   if (!run?.manifest || run.manifest.status !== 'staged') {
     throw new Error('only staged runs can be published');
   }
+  try {
+    await acquireCatalogLock(run);
+    await ensureCatalogVersion(run);
+  } catch (error) {
+    if (error.message === 'catalog changed since staging') await markCatalogConflict(run, error);
+    throw error;
+  }
   run.manifest.status = 'publishing';
   await writeManifest(run);
 
@@ -320,13 +450,16 @@ async function publishRun(run) {
     }
     await writeManifest(run);
     if (rollbackError) {
+      await releaseCatalogLock(run);
       throw new Error(`publish failed and rollback failed: ${rollbackError.message}`);
     }
+    await releaseCatalogLock(run);
     throw new Error(`publish failed and public data was rolled back: ${error.message}`);
   }
   run.manifest.status = 'published';
   run.manifest.publishedAt = new Date().toISOString();
   await writeManifest(run);
+  await releaseCatalogLock(run);
   return run;
 }
 
@@ -347,7 +480,7 @@ async function copyIntoPlace(source, destination) {
 
 /** Restores a published run's backed-up product JSON and product images. */
 async function restoreRun(config, runId) {
-  const run = runPaths(config, runId);
+  const run = await runPaths(config, runId);
   let manifest;
   try {
     manifest = JSON.parse(await fs.readFile(run.manifestPath, 'utf8'));
@@ -356,18 +489,18 @@ async function restoreRun(config, runId) {
     throw error;
   }
   if (manifest.runId !== runId) throw new Error('run manifest ID does not match requested run');
-  if (manifest.status !== 'published' && manifest.status !== 'completed') {
-    throw new Error('only published or completed runs can be restored');
+  if (!['publishing', 'published', 'completed', 'restored'].includes(manifest.status)) {
+    throw new Error('only published or completed runs can be restored (interrupted publishing runs are also supported)');
   }
 
   run.manifest = manifest;
+  await acquireCatalogLock(run);
   await validateBackups(run, manifest);
-  run.manifest.status = 'restoring';
-  await writeManifest(run);
   await restorePublicBackups(run, manifest);
   run.manifest.status = 'restored';
   run.manifest.restoredAt = new Date().toISOString();
   await writeManifest(run);
+  await releaseCatalogLock(run);
   return run;
 }
 

@@ -166,3 +166,56 @@ test('stageProductUpdate accumulates multiple product changes in one staged prod
   assert.equal(stagedProducts[1].title, 'New Filter Case');
   assert.equal(run.manifest.entries.length, 2);
 });
+
+test('restoreRun resumes an interrupted publishing run without making a failed restore irrevocable', async (t) => {
+  const config = await temporaryProject(t);
+  const run = await createRun(config, { runId: 'interrupted-publish' });
+  const updatedProduct = applyCandidate({
+    id: 'prod_1', slug: 'eyepiece-case', title: 'Old', images: ['/images/products/old.jpg'],
+  }, candidate, []);
+  await stageProductUpdate(run, { product: updatedProduct });
+  run.manifest.status = 'publishing';
+  await fs.writeFile(run.manifestPath, JSON.stringify(run.manifest));
+
+  await fs.rm(config.productsPath);
+  await fs.mkdir(config.productsPath);
+  await assert.rejects(restoreRun(config, run.runId));
+  assert.equal(JSON.parse(await fs.readFile(run.manifestPath, 'utf8')).status, 'publishing');
+
+  await fs.rm(config.productsPath, { recursive: true });
+  await fs.writeFile(config.productsPath, JSON.stringify([{ id: 'prod_1', title: 'Partial state' }]));
+  await restoreRun(config, run.runId);
+  await restoreRun(config, run.runId);
+  const restored = JSON.parse(await fs.readFile(config.productsPath, 'utf8'));
+  assert.equal(restored[0].title, 'Old');
+  assert.equal(JSON.parse(await fs.readFile(run.manifestPath, 'utf8')).status, 'restored');
+});
+
+test('catalog lock and fingerprint prevent run B from clobbering run A', async (t) => {
+  const config = await temporaryProject(t);
+  const runA = await createRun(config, { runId: 'run-a' });
+  const runB = await createRun(config, { runId: 'run-b' });
+  const oldProduct = { id: 'prod_1', slug: 'eyepiece-case', title: 'Old', images: ['/images/products/old.jpg'] };
+  await stageProductUpdate(runA, { product: applyCandidate(oldProduct, candidate, []) });
+  await assert.rejects(
+    stageProductUpdate(runB, { product: applyCandidate(oldProduct, { ...candidate, title: 'Run B' }, []) }),
+    /catalog is locked/,
+  );
+
+  await fs.writeFile(config.productsPath, JSON.stringify([{ ...oldProduct, title: 'External edit' }]));
+  await assert.rejects(publishRun(runA), /catalog changed since staging/);
+  const products = JSON.parse(await fs.readFile(config.productsPath, 'utf8'));
+  assert.equal(products[0].title, 'External edit');
+});
+
+test('createRun rejects a symlinked runs directory that escapes the configured project', async (t) => {
+  const config = await temporaryProject(t);
+  const outside = await fs.mkdtemp(path.join(os.tmpdir(), 'product-store-outside-'));
+  await fs.rm(config.runsDir, { recursive: true, force: true });
+  await fs.mkdir(path.dirname(config.runsDir), { recursive: true });
+  await fs.symlink(outside, config.runsDir, 'junction');
+  t.after(() => fs.rm(outside, { recursive: true, force: true }));
+
+  await assert.rejects(createRun(config, { runId: 'escaped-run' }), /symbolic link|junction/);
+  await assert.rejects(fs.access(path.join(outside, 'escaped-run')));
+});
