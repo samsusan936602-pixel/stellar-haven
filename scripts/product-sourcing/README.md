@@ -20,5 +20,5 @@ Marketplace requests are spaced by `PRODUCT_SOURCE_PLATFORM_REQUEST_SPACING_MS` 
 Run the local tests without network access:
 
 ```sh
-node --test scripts/product-sourcing/__tests__/*.test.js
+npm test
 ```

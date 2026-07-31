@@ -11,6 +11,7 @@ const {
   restoreRun,
   stageProductUpdate,
 } = require('../store');
+const { runDiscover } = require('../index');
 
 const candidate = {
   platform: 'ebay',
@@ -77,6 +78,45 @@ async function temporaryProject(t) {
   t.after(() => fs.rm(root, { recursive: true, force: true }));
   return config;
 }
+
+test('runDiscover dry run keeps the products JSON byte-identical and records a review decision', async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'product-discover-dry-run-'));
+  const productsPath = path.join(root, 'src', 'data', 'products.json');
+  const outputDir = path.join(root, 'output', 'product-sourcing');
+  const productsJson = '[\n  {\n    "id": "product-1",\n    "slug": "eyepiece-case",\n    "title": "Eyepiece Case",\n    "category": "Telescope Accessories",\n    "specifications": {},\n    "variants": [],\n    "tags": [],\n    "images": []\n  }\n]\n';
+  await fs.mkdir(path.dirname(productsPath), { recursive: true });
+  await fs.writeFile(productsPath, productsJson);
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+
+  const before = await fs.readFile(productsPath);
+  const fixtureAdapter = {
+    platform: 'fixture',
+    async search() {
+      return [{
+        platform: 'fixture',
+        sourceId: 'candidate-1',
+        sourceUrl: 'https://example.test/candidate-1',
+        title: 'Eyepiece Case',
+        category: 'Telescope Accessories',
+        specifications: {},
+        variants: [],
+        images: [],
+      }];
+    },
+  };
+
+  const result = await runDiscover({
+    productsPath,
+    outputDir,
+    adapters: [fixtureAdapter],
+    config: { publishThreshold: 85, reviewThreshold: 0, minimumDistinctImages: 2 },
+    runId: 'fixture-dry-run',
+  });
+
+  assert.equal(Buffer.compare(await fs.readFile(productsPath), before), 0);
+  assert.ok(result.entries.length > 0);
+  assert.ok(result.entries.every((entry) => entry.decision === 'review'));
+});
 
 test('publishRun records a manifest before publishing staged products and restoreRun restores backups', async (t) => {
   const config = await temporaryProject(t);
