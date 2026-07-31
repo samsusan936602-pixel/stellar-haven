@@ -64,6 +64,23 @@ test('HTTP client caches a successful GET using its URL key', async (t) => {
   assert.equal(calls, 1);
 });
 
+test('HTTP client retries an HTTP 505 server error before succeeding', async () => {
+  let calls = 0;
+  const client = createHttpClient({
+    fetchImpl: async () => {
+      calls += 1;
+      return calls === 1
+        ? new Response('server error', { status: 505 })
+        : new Response('{"items":[]}', { status: 200 });
+    },
+  });
+
+  const response = await client.request('https://example.test/unstable');
+
+  assert.equal(response.status, 200);
+  assert.equal(calls, 2);
+});
+
 test('robots rules deny protected public paths for the sourcing user agent', () => {
   assert.equal(isAllowedByRobots('https://example.test/private/listing', 'User-agent: StellarHavenProductSourcing\nDisallow: /private'), false);
   assert.equal(isAllowedByRobots('https://example.test/public/listing', 'User-agent: StellarHavenProductSourcing\nDisallow: /private'), true);

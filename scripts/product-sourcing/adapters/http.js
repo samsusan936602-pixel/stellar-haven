@@ -101,7 +101,8 @@ function createHttpClient({ cacheDir, fetchImpl = fetch, userAgent = USER_AGENT 
         headers: { 'user-agent': userAgent, ...(options.headers || {}) },
         signal: options.signal || AbortSignal.timeout(REQUEST_TIMEOUT_MS),
       });
-      if (![429, 500, 501, 502, 503, 504].includes(response.status) || attempt === RETRY_DELAYS_MS.length) break;
+      const retryable = response.status === 429 || (response.status >= 500 && response.status < 600);
+      if (!retryable || attempt === RETRY_DELAYS_MS.length) break;
       await wait(RETRY_DELAYS_MS[attempt]);
     }
 
