@@ -14,7 +14,10 @@ const USAGE = 'Usage: node scripts/product-sourcing/index.js discover | sync --a
 
 function redact(value, env = process.env) {
   let message = String(value || 'Unknown error')
-    .replace(/(authorization\s*[:=]\s*)([^\s,;]+)/ig, '$1[redacted]')
+    // Authorization values can contain a scheme plus space-separated or
+    // comma-separated credentials (for example Basic and AWS SigV4). Treat
+    // the complete header line as sensitive rather than masking one token.
+    .replace(/(authorization\s*[:=]\s*)[^\r\n]*/ig, '$1[redacted]')
     .replace(/(bearer\s+)[^\s,;]+/ig, '$1[redacted]');
   for (const [name, secret] of Object.entries(env)) {
     if (/(?:secret|token|key|authorization|password)/i.test(name) && typeof secret === 'string' && secret.length >= 4) {
@@ -228,6 +231,7 @@ module.exports = {
   createMarketplaceAdapters,
   main,
   parseCommand,
+  redact,
   renderHtmlReport,
   runDiscover,
   runReview,

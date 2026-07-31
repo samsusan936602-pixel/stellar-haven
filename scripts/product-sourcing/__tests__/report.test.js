@@ -6,7 +6,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 
 const { renderHtmlReport } = require('../report');
-const { parseCommand, runDiscover, runReview, runRollback, runSync } = require('../index');
+const { parseCommand, redact, runDiscover, runReview, runRollback, runSync } = require('../index');
 const { stageProductUpdate } = require('../store');
 
 test('renderHtmlReport escapes marketplace titles and includes decision counts', () => {
@@ -152,6 +152,37 @@ test('runDiscover isolates every product and adapter error, then redacts configu
     { slug: 'scope', platform: 'broken', error: { name: 'Error', message: 'Bearer [redacted]' } },
     { slug: 'case', platform: 'broken', error: { name: 'Error', message: 'Bearer [redacted]' } },
   ]);
+});
+
+test('redacts complete Basic and AWS SigV4 Authorization header values in run errors and reports', async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'product-sourcing-auth-redaction-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const productsPath = path.join(root, 'products.json');
+  const outputDir = path.join(root, 'output');
+  const basic = 'QWxhZGRpbjpvcGVuIHNlc2FtZQ==';
+  const aws = 'AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20260731/us-east-1/execute-api/aws4_request, SignedHeaders=host;x-amz-date, Signature=deadbeef';
+  const message = `upstream rejected request\nAuthorization: Basic ${basic}\nAuthorization: ${aws}`;
+  await fs.writeFile(productsPath, JSON.stringify([{
+    id: 'product-1', slug: 'scope', title: 'Scope', category: 'Telescope Accessories',
+    specifications: {}, variants: [], tags: [], images: [],
+  }]));
+
+  const result = await runDiscover({
+    productsPath,
+    outputDir,
+    runId: 'redacted-headers',
+    adapters: [{ platform: 'broken', search: async () => { throw new Error(message); } }],
+  });
+
+  assert.equal(result.manifest.errors[0].error.message, 'upstream rejected request\nAuthorization: [redacted]\nAuthorization: [redacted]');
+  assert.equal(redact(message), result.manifest.errors[0].error.message);
+  const reportJson = await fs.readFile(path.join(outputDir, 'runs', 'redacted-headers', 'report.json'), 'utf8');
+  const reportHtml = await fs.readFile(path.join(outputDir, 'runs', 'redacted-headers', 'report.html'), 'utf8');
+  for (const secret of [basic, 'AKIDEXAMPLE', 'SignedHeaders=host', 'Signature=deadbeef']) {
+    assert.doesNotMatch(reportJson, new RegExp(secret));
+    assert.doesNotMatch(reportHtml, new RegExp(secret));
+  }
+  assert.match(reportJson, /Authorization: \[redacted\]/);
 });
 
 test('sync publishes only staged publish decisions, restores on a failed build, and leaves a report', async (t) => {
