@@ -270,29 +270,56 @@ async function resolveStagedDestination(destination, config) {
 }
 
 async function writeStagedFile(destination, bytes) {
-  const handle = await fs.open(
-    destination,
-    fsNative.constants.O_WRONLY | fsNative.constants.O_CREAT | fsNative.constants.O_TRUNC | (fsNative.constants.O_NOFOLLOW || 0),
-    0o600,
-  );
+  const parent = path.dirname(destination);
+  const realParent = await fs.realpath(parent);
+  const sandbox = await fs.mkdtemp(path.join(realParent, '.image-write-'));
+  const temporary = path.join(sandbox, 'payload');
   try {
-    await handle.writeFile(bytes);
+    const handle = await fs.open(
+      temporary,
+      fsNative.constants.O_WRONLY | fsNative.constants.O_CREAT | fsNative.constants.O_EXCL | (fsNative.constants.O_NOFOLLOW || 0),
+      0o600,
+    );
+    try {
+      await handle.writeFile(bytes);
+    } finally {
+      await handle.close();
+    }
+
+    // Recheck the real parent before the atomic rename. If a hostile process
+    // swaps a staging ancestor, do not publish the isolated temporary output.
+    if (await fs.realpath(parent) !== realParent) {
+      throw new RangeError('staging destination parent changed during write');
+    }
+    try {
+      if ((await fs.lstat(destination)).isSymbolicLink()) {
+        throw new RangeError('staging destination cannot be a symlink');
+      }
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+    }
+    await fs.rename(temporary, destination);
   } finally {
-    await handle.close();
+    await fs.rm(sandbox, { recursive: true, force: true });
   }
 }
 
 function isPrivateOrReservedAddress(address) {
   const normalized = address.toLowerCase().replace(/^\[|\]$/g, '');
   if (net.isIP(normalized) === 4) {
-    const [first, second] = normalized.split('.').map(Number);
+    const [first, second, third] = normalized.split('.').map(Number);
     return first === 0 || first === 10 || first === 127 || first >= 224
       || (first === 100 && second >= 64 && second <= 127)
       || (first === 169 && second === 254)
       || (first === 172 && second >= 16 && second <= 31)
       || (first === 192 && (second === 0 || second === 168))
+      || (first === 192 && second === 31 && third === 196)
+      || (first === 192 && second === 52 && third === 193)
+      || (first === 192 && second === 88 && third === 99)
+      || (first === 192 && second === 175 && third === 48)
       || (first === 198 && (second === 18 || second === 19))
-      || (first === 203 && second === 0);
+      || (first === 198 && second === 51 && third === 100)
+      || (first === 203 && second === 0 && third === 113);
   }
   if (net.isIP(normalized) === 6) {
     return normalized === '::' || normalized === '::1'
@@ -421,8 +448,8 @@ async function bytesForGallery(image) {
 async function writeGallery(images, slug, config = {}) {
   const directory = stagingDirectory(config);
   if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/i.test(slug)) throw new TypeError('slug must be a safe filename segment');
-  const accepted = (images || []).filter((image) => image?.valid === true).slice(0, 2);
-  if (accepted.length < 2) throw new RangeError('gallery requires two accepted images');
+  const accepted = selectGallery((images || []).filter((image) => image?.valid === true), 2);
+  if (accepted.length < 2) throw new RangeError('gallery requires two accepted images with distinct fingerprints');
 
   return Promise.all(accepted.map(async (image, index) => {
     const outputPath = await resolveStagedDestination(path.join(directory, `${slug}-${index}.webp`), config);
@@ -442,6 +469,7 @@ module.exports = {
   downloadAndStage,
   hammingDistance,
   inspectImage,
+  isPrivateOrReservedAddress,
   selectGallery,
   writeGallery,
 };

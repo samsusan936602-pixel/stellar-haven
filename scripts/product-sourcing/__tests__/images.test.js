@@ -7,7 +7,13 @@ const os = require('node:os');
 const path = require('node:path');
 const sharp = require('sharp');
 
-const { downloadAndStage, inspectImage, selectGallery, writeGallery } = require('../images');
+const {
+  downloadAndStage,
+  inspectImage,
+  isPrivateOrReservedAddress,
+  selectGallery,
+  writeGallery,
+} = require('../images');
 
 test('inspectImage rejects an undersized image', async () => {
   const image = await inspectImage(
@@ -145,6 +151,8 @@ test('downloadAndStage rejects a staging destination beneath a symlink', async (
   const stagingDir = await fs.mkdtemp(path.join(os.tmpdir(), 'product-images-'));
   const outsideDir = await fs.mkdtemp(path.join(os.tmpdir(), 'product-outside-'));
   const linkPath = path.join(stagingDir, 'linked');
+  const protectedFile = path.join(outsideDir, 'protected.txt');
+  await fs.writeFile(protectedFile, 'unchanged');
   await fs.symlink(outsideDir, linkPath, 'junction');
   t.after(async () => {
     await fs.rm(stagingDir, { recursive: true, force: true });
@@ -155,6 +163,8 @@ test('downloadAndStage rejects a staging destination beneath a symlink', async (
     downloadAndStage('http://127.0.0.1:1/private.png', path.join(linkPath, 'escaped.png'), { stagingDir }),
     /symlink/,
   );
+  assert.equal(await fs.readFile(protectedFile, 'utf8'), 'unchanged');
+  await assert.rejects(fs.access(path.join(outsideDir, 'escaped.png')));
 });
 
 test('writeGallery rejects images not explicitly validated', async (t) => {
@@ -166,4 +176,24 @@ test('writeGallery rejects images not explicitly validated', async (t) => {
     writeGallery([{ path: fixture }, { path: fixture }], 'unvalidated-product', { stagingDir }),
     /two accepted images/,
   );
+});
+
+test('writeGallery rejects valid images with duplicate perceptual fingerprints', async (t) => {
+  const stagingDir = await fs.mkdtemp(path.join(os.tmpdir(), 'product-images-'));
+  const fixture = path.join(__dirname, 'fixtures', 'product-valid.png');
+  t.after(() => fs.rm(stagingDir, { recursive: true, force: true }));
+
+  await assert.rejects(
+    writeGallery([
+      { valid: true, fingerprint: 'same', path: fixture },
+      { valid: true, fingerprint: 'same', path: fixture },
+    ], 'duplicate-product', { stagingDir }),
+    /distinct/,
+  );
+});
+
+test('special-use TEST-NET IPv4 addresses are denied', () => {
+  assert.equal(isPrivateOrReservedAddress('192.0.2.1'), true);
+  assert.equal(isPrivateOrReservedAddress('198.51.100.1'), true);
+  assert.equal(isPrivateOrReservedAddress('203.0.113.1'), true);
 });
