@@ -14,7 +14,7 @@ const product = {
 };
 
 test('buildQueries prioritizes category, capacity, and variant searches', () => {
-  assert.deepEqual(buildQueries(product).slice(0, 3), [
+  assert.deepEqual(buildQueries(product), [
     'Premium Eyepiece Case telescope accessories',
     'telescope eyepiece case 6 eyepieces',
     'telescope eyepiece case black',
