@@ -1,6 +1,9 @@
 const crypto = require('node:crypto');
+const dns = require('node:dns');
 const fs = require('node:fs/promises');
 const path = require('node:path');
+
+const { isPrivateOrReservedAddress } = require('../images');
 
 const USER_AGENT = 'StellarHavenProductSourcing';
 const REQUEST_TIMEOUT_MS = 15_000;
@@ -74,7 +77,37 @@ function isAllowedByRobots(url, robotsText, userAgent = USER_AGENT) {
   return matching[0].type === 'allow';
 }
 
-function createHttpClient({ cacheDir, fetchImpl = fetch, userAgent = USER_AGENT, clock = () => Date.now(), sleeper = wait } = {}) {
+function lookupAll(hostname, lookup) {
+  return new Promise((resolve, reject) => {
+    lookup(hostname, { all: true, verbatim: true }, (error, addresses, family) => {
+      if (error) return reject(error);
+      return resolve(Array.isArray(addresses) ? addresses : [{ address: addresses, family }]);
+    });
+  });
+}
+
+function publicUrl(url) {
+  let parsed;
+  try {
+    parsed = new URL(url);
+  } catch {
+    throw new AdapterError('Public URL is invalid', 'PUBLIC_URL_UNSAFE');
+  }
+  if (!['http:', 'https:'].includes(parsed.protocol)) {
+    throw new AdapterError('Public URL must use HTTP or HTTPS', 'PUBLIC_URL_UNSAFE');
+  }
+  return parsed;
+}
+
+function assertMarketplaceRedirect(platform, url, searchOrigin, requireProductUrl) {
+  const parsed = publicUrl(url);
+  if (parsed.origin !== searchOrigin || (requireProductUrl && !isMarketplaceProductUrl(platform, parsed.href, searchOrigin))) {
+    throw new AdapterError('Public page redirected outside the permitted marketplace URL', 'PUBLIC_REDIRECT_DENIED');
+  }
+  return parsed;
+}
+
+function createHttpClient({ cacheDir, fetchImpl = fetch, userAgent = USER_AGENT, clock = () => Date.now(), sleeper = wait, lookup = dns.lookup } = {}) {
   const robotsByOrigin = new Map();
   let nextRequestAt = null;
 
@@ -155,8 +188,18 @@ function createHttpClient({ cacheDir, fetchImpl = fetch, userAgent = USER_AGENT,
   }
 
   async function assertPublicUrlAllowed(url) {
-    const robots = await getRobots(url);
-    if (!isAllowedByRobots(url, robots, userAgent)) throw new RobotsDeniedError(url);
+    const parsed = publicUrl(url);
+    let addresses;
+    try {
+      addresses = await lookupAll(parsed.hostname, lookup);
+    } catch {
+      throw new AdapterError(`Public host cannot be resolved: ${parsed.hostname}`, 'PUBLIC_URL_UNSAFE');
+    }
+    if (!addresses.length || addresses.some(({ address }) => isPrivateOrReservedAddress(address))) {
+      throw new AdapterError(`Public host is not safe to access: ${parsed.hostname}`, 'PUBLIC_URL_UNSAFE');
+    }
+    const robots = await getRobots(parsed.href);
+    if (!isAllowedByRobots(parsed.href, robots, userAgent)) throw new RobotsDeniedError(parsed.href);
   }
 
   return { request, getRobots, assertPublicUrlAllowed };
@@ -197,12 +240,15 @@ async function spacePublicRequests(context) {
   clock.lastAt = Date.now();
 }
 
-async function openPublicPage(browser, url, context, client) {
+async function openPublicPage(browser, url, context, client, { platform, searchOrigin, requireProductUrl = false } = {}) {
   await client.assertPublicUrlAllowed(url);
   await spacePublicRequests(context);
   const page = await browser.newPage({ userAgent: USER_AGENT });
   try {
     const response = await page.goto(url, { waitUntil: 'domcontentloaded', timeout: REQUEST_TIMEOUT_MS });
+    const finalUrl = page.url();
+    await client.assertPublicUrlAllowed(finalUrl);
+    assertMarketplaceRedirect(platform, finalUrl, searchOrigin || new URL(url).origin, requireProductUrl);
     const title = await page.title();
     const body = await page.locator('body').innerText({ timeout: 5_000 });
     if (!response || response.status() >= 400 || /captcha|sign in|log in|access denied|unusual traffic/i.test(`${title} ${body}`)) {
@@ -240,7 +286,10 @@ async function searchPublicMarketplace({ platform, query, context, client, searc
   }
   const browser = await chromium.launch({ headless: true });
   try {
-    const searchPage = await openPublicPage(browser, searchUrl, context, client);
+    const searchOrigin = new URL(searchUrl).origin;
+    const searchPage = await openPublicPage(browser, searchUrl, context, client, {
+      platform, searchOrigin, requireProductUrl: false,
+    });
     const links = await searchPage.locator('a[href]').evaluateAll((anchors) => anchors
       .map((anchor) => anchor.href)
       .filter((href) => /^https:\/\//.test(href))
@@ -248,9 +297,11 @@ async function searchPublicMarketplace({ platform, query, context, client, searc
     await searchPage.close();
     const candidates = [];
     for (const link of links
-      .filter((href) => isMarketplaceProductUrl(platform, href, new URL(searchUrl).origin))
+      .filter((href) => isMarketplaceProductUrl(platform, href, searchOrigin))
       .slice(0, context.config?.candidateLimitPerQuery ?? 10)) {
-      const page = await openPublicPage(browser, link, context, client);
+      const page = await openPublicPage(browser, link, context, client, {
+        platform, searchOrigin, requireProductUrl: true,
+      });
       const products = await page.evaluate(() => {
         const parse = (node) => {
           try { return JSON.parse(node.textContent || ''); } catch { return null; }
@@ -279,6 +330,7 @@ module.exports = {
   createHttpClient,
   isAllowedByRobots,
   isMarketplaceProductUrl,
+  openPublicPage,
   parseRobots,
   publicCandidate,
   searchPublicMarketplace,
