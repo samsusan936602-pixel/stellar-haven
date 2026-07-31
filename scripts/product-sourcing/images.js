@@ -325,10 +325,11 @@ function isPrivateOrReservedAddress(address) {
     const groups = ipv6Hextets(normalized);
     const matches = (...prefix) => prefix.every((group, index) => groups[index] === group);
     const isIpv4Mapped = groups.slice(0, 5).every((group) => group === 0) && groups[5] === 0xffff;
-    const specialPurpose = matches(0x0100, 0, 0, 0) // 100::/64 discard-only
+    const specialPurpose = matches(0x0064, 0xff9b, 0, 0, 0, 0) // 64:ff9b::/96 translation
+      || matches(0x0100, 0, 0, 0) // 100::/64 discard-only
       || matches(0x0100, 0, 0, 1) // 100:0:0:1::/64 dummy address
       || matches(0x0064, 0xff9b, 1) // 64:ff9b:1::/48 translation
-      || matches(0x2001, 0) // Teredo
+      || (groups[0] === 0x2001 && groups[1] <= 0x01ff) // 2001::/23 IETF assignments
       || matches(0x2001, 2, 0) // 2001:2::/48 benchmarking
       || (groups[0] === 0x2001 && (groups[1] & 0xfff0) === 0x0010) // 2001:10::/28 ORCHID
       || (groups[0] === 0x2001 && (groups[1] & 0xfff0) === 0x0020) // 2001:20::/28 ORCHIDv2

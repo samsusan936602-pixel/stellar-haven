@@ -210,3 +210,15 @@ test('IPv6 special-purpose ranges are denied', () => {
     assert.equal(isPrivateOrReservedAddress(address), true, address);
   }
 });
+
+test('entire IANA translation and protocol-assignment IPv6 ranges are denied', () => {
+  for (const address of [
+    '64:ff9b::1',
+    '2001:4::1',
+    '2001:100::1',
+    '2001:1ff::1',
+    '2001:30::1',
+  ]) {
+    assert.equal(isPrivateOrReservedAddress(address), true, address);
+  }
+});
