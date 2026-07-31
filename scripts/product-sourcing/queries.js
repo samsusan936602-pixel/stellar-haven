@@ -30,11 +30,35 @@ function coreProductType(product) {
   return titleWords.join(' ');
 }
 
+const GENERIC_SPECIFICATION_KEYS = new Set([
+  'color', 'colour', 'style', 'finish', 'pattern', 'design', 'appearance',
+]);
+const SPECIFIC_SPECIFICATION_KEYWORDS = [
+  'capacity', 'dimension', 'size', 'length', 'width', 'height', 'diameter',
+  'weight', 'magnification', 'power', 'compatible', 'compatibility', 'model',
+];
+
+function specificationScore(key, value) {
+  const normalizedKey = readable(key).toLowerCase();
+  const normalizedValue = readable(value);
+  const wordCount = normalizedValue.split(' ').filter(Boolean).length;
+  const isGeneric = GENERIC_SPECIFICATION_KEYS.has(normalizedKey);
+  const isSpecific = SPECIFIC_SPECIFICATION_KEYWORDS.some((word) => normalizedKey.includes(word));
+
+  return (isSpecific ? 100 : 0) - (isGeneric ? 100 : 0)
+    + (wordCount * 10) + Math.min(normalizedValue.length, 50) / 10;
+}
+
 function firstUsefulSpecification(specifications) {
   if (!specifications || typeof specifications !== 'object') return '';
-  return Object.values(specifications)
-    .map(readable)
-    .find(Boolean) || '';
+  return Object.entries(specifications)
+    .map(([key, value], index) => ({
+      value: readable(value),
+      index,
+      score: specificationScore(key, value),
+    }))
+    .filter((entry) => entry.value)
+    .sort((left, right) => right.score - left.score || left.index - right.index)[0]?.value || '';
 }
 
 /**
@@ -63,11 +87,16 @@ function buildQueries(product = {}) {
 
   for (const variant of product.variants || []) {
     const option = readable(variant?.options?.[0]).toLowerCase();
-    add(`${productType} ${option}`);
+    if (option) add(`${productType} ${option}`);
   }
 
-  for (const tag of (product.tags || []).slice(0, 3)) {
-    add(`${title} ${readable(tag)}`);
+  let tagCount = 0;
+  for (const tag of product.tags || []) {
+    const normalizedTag = readable(tag);
+    if (!normalizedTag || tagCount >= 3) continue;
+    const before = queries.length;
+    add(`${title} ${normalizedTag}`);
+    if (queries.length > before) tagCount += 1;
   }
 
   return queries;

@@ -21,6 +21,45 @@ test('buildQueries prioritizes category, capacity, and variant searches', () => 
   ]);
 });
 
+test('buildQueries chooses a specific capacity over generic style details', () => {
+  const queries = buildQueries({
+    title: 'Field Eyepiece Case',
+    category: 'telescope-accessories',
+    specifications: {
+      Style: 'Classic',
+      Color: 'Black',
+      Capacity: '6 eyepieces with foam dividers',
+    },
+  });
+
+  assert.equal(queries[1], 'telescope field eyepiece case 6 eyepieces with foam dividers');
+});
+
+test('buildQueries keeps tag searches ordered, unique, nonblank, and capped at five', () => {
+  const queries = buildQueries({
+    title: 'Observatory Storage Case',
+    category: 'telescope-accessories',
+    specifications: { Capacity: '8 eyepieces' },
+    variants: [
+      { name: 'Color', options: ['Black'] },
+      { name: 'Finish', options: [''] },
+      { name: 'Size', options: ['Large'] },
+    ],
+    tags: ['travel', '', 'travel', 'waterproof', 'padded'],
+  });
+
+  assert.deepEqual(queries, [
+    'Observatory Storage Case telescope accessories',
+    'telescope observatory storage case 8 eyepieces',
+    'telescope observatory storage case black',
+    'telescope observatory storage case large',
+    'Observatory Storage Case travel',
+  ]);
+  assert.ok(queries.length <= 5);
+  assert.equal(new Set(queries).size, queries.length);
+  assert.ok(queries.every(Boolean));
+});
+
 test('scoreCandidate publishes a strongly matching candidate with two unique valid images', () => {
   const candidate = {
     title: 'Premium Telescope Eyepiece Case - holds 6 eyepieces',
