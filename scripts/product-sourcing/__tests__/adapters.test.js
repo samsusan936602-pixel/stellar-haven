@@ -6,8 +6,10 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 
 const { normalizeEbayItem } = require('../adapters/ebay');
+const { createEbayAdapter } = require('../adapters/ebay');
 const { normalizeEtsyListing } = require('../adapters/etsy');
-const { signAmazonRequest } = require('../adapters/amazon');
+const { createEtsyAdapter } = require('../adapters/etsy');
+const { createAmazonAdapter, signAmazonRequest } = require('../adapters/amazon');
 const { createHttpClient, isAllowedByRobots, isMarketplaceProductUrl } = require('../adapters/http');
 
 const fixtures = (name) => JSON.parse(
@@ -88,4 +90,56 @@ test('public fallback only follows same-marketplace product URLs', () => {
   assert.equal(isMarketplaceProductUrl('ebay', 'https://www.ebay.com/itm/123', origin), true);
   assert.equal(isMarketplaceProductUrl('ebay', 'https://outside.example/itm/123', origin), false);
   assert.equal(isMarketplaceProductUrl('ebay', 'https://www.ebay.com/sch/i.html?_nkw=case', origin), false);
+});
+
+test('a default API adapter persists Browse GETs in its configured run cache', async (t) => {
+  const cacheDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'stellar-haven-run-cache-'));
+  t.after(() => fsp.rm(cacheDir, { recursive: true, force: true }));
+  const calls = [];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (url, options) => {
+    calls.push({ url: String(url), method: options.method || 'GET' });
+    if (String(url).includes('/oauth2/token')) return new Response('{"access_token":"token"}');
+    return new Response('{"itemSummaries":[]}');
+  };
+  t.after(() => { globalThis.fetch = originalFetch; });
+  const adapter = createEbayAdapter({
+    env: { EBAY_CLIENT_ID: 'id', EBAY_CLIENT_SECRET: 'secret' },
+  });
+
+  await adapter.search('eyepiece case', { cacheDir });
+  await adapter.search('eyepiece case', { cacheDir });
+
+  assert.equal(calls.filter((call) => call.url.includes('/item_summary/search')).length, 1);
+  assert.ok(fs.readdirSync(path.join(cacheDir, 'http')).length > 0);
+});
+
+test('adapters retain an explicit zero candidate limit for API and public searches', async () => {
+  const context = { config: { candidateLimitPerQuery: 0 } };
+  const urls = [];
+  const apiClient = {
+    async request(url, options = {}) {
+      urls.push({ url: String(url), body: options.body });
+      if (String(url).includes('/oauth2/token')) return { body: '{"access_token":"token"}' };
+      if (String(url).includes('amazon')) return { body: '{"SearchResult":{"Items":[]}}' };
+      return { body: '{"itemSummaries":[],"results":[]}' };
+    },
+  };
+  const publicContexts = [];
+  const publicSearch = async (args) => { publicContexts.push(args); return []; };
+
+  await createEbayAdapter({ env: { EBAY_CLIENT_ID: 'id', EBAY_CLIENT_SECRET: 'secret' }, http: apiClient }).search('case', context);
+  await createEtsyAdapter({ env: { ETSY_API_KEY: 'key' }, http: apiClient }).search('case', context);
+  await createAmazonAdapter({
+    env: {
+      AMAZON_PAAPI_ACCESS_KEY: 'key', AMAZON_PAAPI_SECRET_KEY: 'secret', AMAZON_PAAPI_PARTNER_TAG: 'tag', AMAZON_PAAPI_REGION: 'us-east-1',
+    },
+    http: apiClient,
+  }).search('case', context);
+  await createEbayAdapter({ env: {}, publicSearch }).search('case', context);
+
+  assert.match(urls.find((entry) => entry.url.includes('ebay.com/buy')).url, /limit=0/);
+  assert.match(urls.find((entry) => entry.url.includes('etsy.com')).url, /limit=0/);
+  assert.equal(JSON.parse(urls.find((entry) => entry.url.includes('amazon.com')).body).ItemCount, 0);
+  assert.equal(publicContexts[0].context.config.candidateLimitPerQuery, 0);
 });

@@ -30,19 +30,24 @@ function normalizeEbayItem(item, sourceMethod = 'api') {
   };
 }
 
-function createEbayAdapter({ env = process.env, http, publicSearch = searchPublicMarketplace } = {}) {
-  const client = http || createHttpClient();
+function createEbayAdapter({ env = process.env, http, cacheDir, publicSearch = searchPublicMarketplace } = {}) {
+  let client = http;
+  const getClient = (context) => {
+    if (!client) client = createHttpClient({ cacheDir: context.cacheDir ?? context.runCacheDir ?? context.config?.cacheDir ?? cacheDir });
+    return client;
+  };
 
   return {
     platform: 'ebay',
     async search(query, context = {}) {
+      const requestClient = getClient(context);
       const clientId = env.EBAY_CLIENT_ID;
       const clientSecret = env.EBAY_CLIENT_SECRET;
       if (!clientId || !clientSecret) {
-        return publicSearch({ platform: 'ebay', query, context, client, searchUrl: `https://www.ebay.com/sch/i.html?_nkw=${encodeURIComponent(query)}` });
+        return publicSearch({ platform: 'ebay', query, context, client: requestClient, searchUrl: `https://www.ebay.com/sch/i.html?_nkw=${encodeURIComponent(query)}` });
       }
 
-      const tokenResponse = await client.request('https://api.ebay.com/identity/v1/oauth2/token', {
+      const tokenResponse = await requestClient.request('https://api.ebay.com/identity/v1/oauth2/token', {
         method: 'POST',
         cache: false,
         headers: {
@@ -55,8 +60,8 @@ function createEbayAdapter({ env = process.env, http, publicSearch = searchPubli
       if (!token) throw new AdapterError('eBay OAuth response did not include an access token', 'AUTH_ERROR');
       const url = new URL('https://api.ebay.com/buy/browse/v1/item_summary/search');
       url.searchParams.set('q', query);
-      url.searchParams.set('limit', String(context.config?.candidateLimitPerQuery || 10));
-      const response = await client.request(url.toString(), {
+      url.searchParams.set('limit', String(context.config?.candidateLimitPerQuery ?? 10));
+      const response = await requestClient.request(url.toString(), {
         headers: { authorization: `Bearer ${token}` },
       });
       return (JSON.parse(response.body).itemSummaries || []).map((item) => normalizeEbayItem(item));

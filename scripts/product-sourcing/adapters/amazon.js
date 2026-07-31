@@ -74,17 +74,22 @@ function normalizeAmazonItem(item, sourceMethod = 'api') {
   };
 }
 
-function createAmazonAdapter({ env = process.env, http, publicSearch = searchPublicMarketplace } = {}) {
-  const client = http || createHttpClient();
+function createAmazonAdapter({ env = process.env, http, cacheDir, publicSearch = searchPublicMarketplace } = {}) {
+  let client = http;
+  const getClient = (context) => {
+    if (!client) client = createHttpClient({ cacheDir: context.cacheDir ?? context.runCacheDir ?? context.config?.cacheDir ?? cacheDir });
+    return client;
+  };
   return {
     platform: 'amazon',
     async search(query, context = {}) {
+      const requestClient = getClient(context);
       const accessKey = env.AMAZON_PAAPI_ACCESS_KEY;
       const secret = env.AMAZON_PAAPI_SECRET_KEY;
       const partnerTag = env.AMAZON_PAAPI_PARTNER_TAG;
       const region = env.AMAZON_PAAPI_REGION;
       if (!accessKey || !secret || !partnerTag || !region) {
-        return publicSearch({ platform: 'amazon', query, context, client, searchUrl: `https://www.amazon.com/s?k=${encodeURIComponent(query)}` });
+        return publicSearch({ platform: 'amazon', query, context, client: requestClient, searchUrl: `https://www.amazon.com/s?k=${encodeURIComponent(query)}` });
       }
       const host = amazonHostForRegion(region);
       const endpoint = `https://${host}/paapi5/searchitems`;
@@ -94,12 +99,12 @@ function createAmazonAdapter({ env = process.env, http, publicSearch = searchPub
         PartnerType: 'Associates',
         Marketplace: 'www.amazon.com',
         Resources: ['Images.Primary.Large', 'Images.Variants.Large', 'ItemInfo.Title', 'Offers.Listings.Price', 'BrowseNodeInfo.BrowseNodes'],
-        ItemCount: context.config?.candidateLimitPerQuery || 10,
+        ItemCount: context.config?.candidateLimitPerQuery ?? 10,
       };
       // PA-API requires a signed request. Keep signing local and never log its authorization value.
       const body = JSON.stringify(payload);
       const headers = signAmazonRequest({ accessKey, secret, region, host, body });
-      const response = await client.request(endpoint, {
+      const response = await requestClient.request(endpoint, {
         method: 'POST',
         cache: false,
         headers,

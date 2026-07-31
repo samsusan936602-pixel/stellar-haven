@@ -25,19 +25,24 @@ function normalizeEtsyListing(listing, sourceMethod = 'api') {
   };
 }
 
-function createEtsyAdapter({ env = process.env, http, publicSearch = searchPublicMarketplace } = {}) {
-  const client = http || createHttpClient();
+function createEtsyAdapter({ env = process.env, http, cacheDir, publicSearch = searchPublicMarketplace } = {}) {
+  let client = http;
+  const getClient = (context) => {
+    if (!client) client = createHttpClient({ cacheDir: context.cacheDir ?? context.runCacheDir ?? context.config?.cacheDir ?? cacheDir });
+    return client;
+  };
   return {
     platform: 'etsy',
     async search(query, context = {}) {
+      const requestClient = getClient(context);
       if (!env.ETSY_API_KEY) {
-        return publicSearch({ platform: 'etsy', query, context, client, searchUrl: `https://www.etsy.com/search?q=${encodeURIComponent(query)}` });
+        return publicSearch({ platform: 'etsy', query, context, client: requestClient, searchUrl: `https://www.etsy.com/search?q=${encodeURIComponent(query)}` });
       }
       const url = new URL('https://openapi.etsy.com/v3/application/listings/active');
       url.searchParams.set('keywords', query);
-      url.searchParams.set('limit', String(context.config?.candidateLimitPerQuery || 10));
+      url.searchParams.set('limit', String(context.config?.candidateLimitPerQuery ?? 10));
       url.searchParams.set('includes', 'Images');
-      const response = await client.request(url.toString(), { headers: { 'x-api-key': env.ETSY_API_KEY } });
+      const response = await requestClient.request(url.toString(), { headers: { 'x-api-key': env.ETSY_API_KEY } });
       return (JSON.parse(response.body).results || []).map((listing) => normalizeEtsyListing(listing));
     },
   };

@@ -232,7 +232,7 @@ async function searchPublicMarketplace({ platform, query, context, client, searc
     const candidates = [];
     for (const link of links
       .filter((href) => isMarketplaceProductUrl(platform, href, new URL(searchUrl).origin))
-      .slice(0, context.config?.candidateLimitPerQuery || 10)) {
+      .slice(0, context.config?.candidateLimitPerQuery ?? 10)) {
       const page = await openPublicPage(browser, link, context, client);
       const products = await page.evaluate(() => {
         const parse = (node) => {
