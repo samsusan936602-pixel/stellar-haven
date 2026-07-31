@@ -222,3 +222,7 @@ test('entire IANA translation and protocol-assignment IPv6 ranges are denied', (
     assert.equal(isPrivateOrReservedAddress(address), true, address);
   }
 });
+
+test('IANA AS112 direct-delegation IPv6 space is denied', () => {
+  assert.equal(isPrivateOrReservedAddress('2620:4f:8000::1'), true);
+});

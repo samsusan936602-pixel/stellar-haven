@@ -335,6 +335,7 @@ function isPrivateOrReservedAddress(address) {
       || (groups[0] === 0x2001 && (groups[1] & 0xfff0) === 0x0020) // 2001:20::/28 ORCHIDv2
       || matches(0x2001, 0x0db8) // documentation
       || matches(0x2002) // deprecated 6to4
+      || matches(0x2620, 0x004f, 0x8000) // AS112 direct delegation
       || (groups[0] === 0x3fff && (groups[1] & 0xf000) === 0) // 3fff::/20 documentation
       || matches(0x5f00); // 5f00::/16 segment routing
     return normalized === '::' || normalized === '::1'
