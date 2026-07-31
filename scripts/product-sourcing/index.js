@@ -4,7 +4,7 @@ const path = require('node:path');
 
 const { loadConfig } = require('./config');
 const { createMarketplaceAdapters, createAmazonAdapter, createEbayAdapter, createEtsyAdapter } = require('./adapters');
-const { downloadAndStage, inspectImage, writeGallery } = require('./images');
+const { downloadAndStage, inspectImage, selectGallery, writeGallery } = require('./images');
 const { scoreCandidate } = require('./match');
 const { buildQueries } = require('./queries');
 const { renderHtmlReport, writeReport } = require('./report');
@@ -113,14 +113,55 @@ function imageUrl(image) {
   return typeof image === 'string' ? image : image?.url || image?.imageUrl || image?.src;
 }
 
-async function stageCandidate(run, product, entry, config) {
+function imageServices(overrides = {}) {
+  return {
+    downloadAndStage: overrides.downloadAndStage || downloadAndStage,
+    inspectImage: overrides.inspectImage || inspectImage,
+    selectGallery: overrides.selectGallery || selectGallery,
+    writeGallery: overrides.writeGallery || writeGallery,
+  };
+}
+
+function recordMatch(entry, match) {
+  entry.score = match.score;
+  entry.decision = match.decision;
+  entry.reasons = match.reasons;
+}
+
+function minimumDistinctImages(config) {
+  return Math.max(2, Number(config.minimumDistinctImages) || 2);
+}
+
+function hasRawImages(entry, config) {
+  return (entry?.candidate?.images || []).filter((image) => imageUrl(image)).length >= minimumDistinctImages(config);
+}
+
+function selectSyncEntries(entries = [], config = {}) {
+  const maxImageScore = 15;
+  return entries.filter((entry) => hasRawImages(entry, config)
+    && candidateScore(entry) + maxImageScore >= config.publishThreshold);
+}
+
+async function prepareCandidate(run, product, entry, config, services) {
   const downloaded = [];
   for (const [index, rawImage] of (entry.candidate.images || []).entries()) {
+    const source = imageUrl(rawImage);
+    if (!source) continue;
     const destination = path.join(run.stagingDir, 'downloads', `${product.slug}-${index}`);
-    const stagedPath = await downloadAndStage(imageUrl(rawImage), destination, { ...config, stagingDir: run.stagingDir });
-    downloaded.push({ ...(await inspectImage(stagedPath, { ...config, subcategory: product.subcategory })), path: stagedPath });
+    const stagedPath = await services.downloadAndStage(source, destination, { ...config, stagingDir: run.stagingDir });
+    downloaded.push({ ...(await services.inspectImage(stagedPath, { ...config, subcategory: product.subcategory })), path: stagedPath });
   }
-  const gallery = await writeGallery(downloaded, product.slug, { ...config, stagingDir: run.stagingDir });
+
+  const accepted = services.selectGallery(downloaded, minimumDistinctImages(config));
+  const match = scoreCandidate(product, { ...entry.candidate, images: accepted }, config);
+  recordMatch(entry, match);
+  if (match.decision !== 'publish') return { match, entry };
+
+  const gallery = await services.writeGallery(accepted, product.slug, { ...config, stagingDir: run.stagingDir });
+  return { match, entry, gallery };
+}
+
+async function stagePreparedCandidate(run, product, entry, gallery) {
   const images = gallery.map((file) => `/images/products/${path.basename(file)}`);
   await stageProductUpdate(run, {
     product: applyCandidate(product, entry.candidate, images),
@@ -159,10 +200,31 @@ function selectPublishEntries(entries = []) {
 async function runSync(overrides = {}) {
   const result = await runDiscover(overrides);
   const { config, runDir } = result;
-  const stage = overrides.stageCandidate || stageCandidate;
+  const stage = overrides.stageCandidate;
+  const services = imageServices(overrides.imageService);
   try {
     const products = await readProducts(config.productsPath);
-    const publishEntries = selectPublishEntries(result.manifest.entries);
+    const prepared = [];
+    const candidates = stage
+      ? selectPublishEntries(result.manifest.entries)
+      : selectSyncEntries(result.manifest.entries, config);
+    for (const entry of candidates) {
+      const product = products.find((item) => item.id === entry.id || item.slug === entry.slug);
+      try {
+        if (!product) throw new Error('product no longer exists');
+        prepared.push(stage
+          ? { entry, product }
+          : await prepareCandidate(result, product, entry, config, services));
+      } catch (error) {
+        // Never leave a candidate in an automatic publish state when its
+        // source images could not be downloaded, inspected, or selected.
+        if (!stage && entry.decision === 'publish') entry.decision = 'review';
+        result.manifest.errors.push(errorRecord(entry.slug, entry.platform, error, overrides.env));
+      }
+    }
+    const publishEntries = selectPublishEntries(prepared
+      .filter((candidate) => candidate.match?.decision === 'publish' || stage)
+      .map((candidate) => candidate.entry));
     // Discovery is deliberately read-only. Once at least one automatic
     // decision is eligible, transition the isolated run into the store's
     // staging lifecycle without touching public catalog files.
@@ -171,7 +233,9 @@ async function runSync(overrides = {}) {
       const product = products.find((item) => item.id === entry.id || item.slug === entry.slug);
       try {
         if (!product) throw new Error('product no longer exists');
-        await stage(result, product, entry, config);
+        const candidate = prepared.find((item) => item.entry === entry);
+        if (stage) await stage(result, product, entry, config, services);
+        else await stagePreparedCandidate(result, product, entry, candidate.gallery);
       } catch (error) {
         result.manifest.errors.push(errorRecord(entry.slug, entry.platform, error, overrides.env));
       }

@@ -106,6 +106,43 @@ async function stageFixtureCandidate(run, product) {
   });
 }
 
+function rawImageAdapter(sourceId) {
+  return {
+    platform: 'fixture',
+    async search() {
+      return [{
+        platform: 'fixture', sourceId, title: 'Old Scope',
+        category: 'Telescope Accessories', specifications: {}, variants: [],
+        images: [`fixture://${sourceId}-one`, `fixture://${sourceId}-two`],
+      }];
+    },
+  };
+}
+
+function localImageService(valid) {
+  return {
+    async downloadAndStage(url, destination) {
+      await fs.mkdir(path.dirname(destination), { recursive: true });
+      await fs.writeFile(destination, url);
+      return destination;
+    },
+    async inspectImage(stagedPath) {
+      return valid
+        ? { valid: true, fingerprint: path.basename(stagedPath).endsWith('-0') ? 'a'.repeat(64) : 'b'.repeat(64) }
+        : { valid: false, reasons: ['fixture image is invalid'] };
+    },
+    async writeGallery(images, slug, config) {
+      const galleryDir = path.join(config.stagingDir, 'gallery');
+      await fs.mkdir(galleryDir, { recursive: true });
+      return Promise.all(images.filter((image) => image.valid).map(async (image, index) => {
+        const destination = path.join(galleryDir, `${slug}-${index}.webp`);
+        await fs.copyFile(image.path, destination);
+        return destination;
+      }));
+    },
+  };
+}
+
 test('runDiscover records a review candidate without changing source product data', async (t) => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'product-sourcing-report-'));
   t.after(() => fs.rm(root, { recursive: true, force: true }));
@@ -254,6 +291,43 @@ test('sync publishes only staged publish decisions, restores on a failed build, 
   const manifest = JSON.parse(await fs.readFile(path.join(project.outputDir, 'runs', 'failed-build', 'manifest.json'), 'utf8'));
   assert.equal(manifest.status, 'restored');
   assert.ok(await fs.stat(path.join(project.outputDir, 'runs', 'failed-build', 'report.html')));
+});
+
+test('sync validates raw adapter images before selecting publish candidates', async (t) => {
+  const validProject = await temporaryProject(t);
+  const validResult = await runSync({
+    ...validProject,
+    runId: 'validated-raw-images',
+    adapters: [rawImageAdapter('valid')],
+    imageService: localImageService(true),
+    config: { ...validProject.config, reviewThreshold: 0 },
+    runBuild: () => ({ status: 0 }),
+  });
+  assert.equal(validResult.manifest.status, 'completed');
+  assert.equal(JSON.parse(await fs.readFile(validProject.productsPath, 'utf8'))[0].title, 'Old Scope');
+  assert.deepEqual(JSON.parse(await fs.readFile(validProject.productsPath, 'utf8'))[0].images, [
+    '/images/products/scope-0.webp',
+    '/images/products/scope-1.webp',
+  ]);
+  assert.equal(validResult.manifest.entries.find((entry) => entry.sourceId === 'valid').decision, 'publish');
+
+  const invalidProject = await temporaryProject(t);
+  let invalidBuilds = 0;
+  const invalidResult = await runSync({
+    ...invalidProject,
+    runId: 'invalid-raw-images',
+    adapters: [rawImageAdapter('invalid')],
+    imageService: localImageService(false),
+    config: { ...invalidProject.config, reviewThreshold: 0 },
+    runBuild: () => {
+      invalidBuilds += 1;
+      return { status: 0 };
+    },
+  });
+  assert.notEqual(invalidResult.manifest.status, 'completed');
+  assert.equal(invalidBuilds, 0);
+  assert.equal(JSON.parse(await fs.readFile(invalidProject.productsPath, 'utf8'))[0].images.length, 0);
+  assert.match(invalidResult.manifest.entries.find((entry) => entry.sourceId === 'invalid').decision, /^(review|reject)$/);
 });
 
 test('review regenerates the newest run reports and rollback rebuilds after restoring a completed run', async (t) => {
