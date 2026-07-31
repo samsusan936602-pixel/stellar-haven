@@ -65,17 +65,18 @@ function parseRobots(text, userAgent = USER_AGENT) {
 }
 
 function isAllowedByRobots(url, robotsText, userAgent = USER_AGENT) {
-  const pathname = new URL(url).pathname;
+  const parsedUrl = new URL(url);
+  const pathAndSearch = `${parsedUrl.pathname}${parsedUrl.search}`;
   const matching = parseRobots(robotsText, userAgent).rules
-    .filter((rule) => pathname.startsWith(rule.path));
+    .filter((rule) => new RegExp(`^${rule.path.split('*').map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('.*')}`).test(pathAndSearch));
   if (!matching.length) return true;
-  matching.sort((left, right) => right.path.length - left.path.length);
+  matching.sort((left, right) => right.path.replaceAll('*', '').length - left.path.replaceAll('*', '').length);
   return matching[0].type === 'allow';
 }
 
 function createHttpClient({ cacheDir, fetchImpl = fetch, userAgent = USER_AGENT, clock = () => Date.now(), sleeper = wait } = {}) {
   const robotsByOrigin = new Map();
-  let lastRequestAt = null;
+  let nextRequestAt = null;
 
   async function readCache(namespace, key) {
     if (!cacheDir) return null;
@@ -103,11 +104,12 @@ function createHttpClient({ cacheDir, fetchImpl = fetch, userAgent = USER_AGENT,
       if (cached) return cached;
     }
 
-    if (spacingMs > 0 && lastRequestAt !== null) {
-      const remaining = spacingMs - (clock() - lastRequestAt);
-      if (remaining > 0) await sleeper(remaining);
-    }
-    lastRequestAt = clock();
+    const requestedAt = clock();
+    const scheduledAt = nextRequestAt === null
+      ? requestedAt
+      : Math.max(requestedAt, nextRequestAt + spacingMs);
+    nextRequestAt = scheduledAt;
+    if (scheduledAt > requestedAt) await sleeper(scheduledAt - requestedAt);
 
     let response;
     for (let attempt = 0; attempt <= RETRY_DELAYS_MS.length; attempt += 1) {

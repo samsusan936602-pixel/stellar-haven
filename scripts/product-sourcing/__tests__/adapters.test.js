@@ -115,9 +115,33 @@ test('HTTP client applies configured request spacing with an injected clock and 
   assert.deepEqual(sleeps, [125]);
 });
 
+test('HTTP client reserves spacing before awaiting concurrent requests', async () => {
+  const sleeps = [];
+  const client = createHttpClient({
+    clock: () => 0,
+    sleeper: async (milliseconds) => { sleeps.push(milliseconds); },
+    fetchImpl: async () => new Response('{"items":[]}'),
+  });
+
+  await Promise.all([
+    client.request('https://example.test/one', { spacingMs: 125 }),
+    client.request('https://example.test/two', { spacingMs: 125 }),
+    client.request('https://example.test/three', { spacingMs: 125 }),
+  ]);
+
+  assert.deepEqual(sleeps, [125, 250]);
+});
+
 test('robots rules deny protected public paths for the sourcing user agent', () => {
   assert.equal(isAllowedByRobots('https://example.test/private/listing', 'User-agent: StellarHavenProductSourcing\nDisallow: /private'), false);
   assert.equal(isAllowedByRobots('https://example.test/public/listing', 'User-agent: StellarHavenProductSourcing\nDisallow: /private'), true);
+});
+
+test('robots rules support wildcards and query-string path patterns', () => {
+  const userAgent = 'StellarHavenProductSourcing';
+  assert.equal(isAllowedByRobots('https://example.test/anything', `User-agent: ${userAgent}\nDisallow: /*`), false);
+  assert.equal(isAllowedByRobots('https://example.test/search?q=eyepiece', `User-agent: ${userAgent}\nDisallow: /search?`), false);
+  assert.equal(isAllowedByRobots('https://example.test/search', `User-agent: ${userAgent}\nDisallow: /search?`), true);
 });
 
 test('signAmazonRequest builds an AWS SigV4 authorization header without exposing its secret', () => {
