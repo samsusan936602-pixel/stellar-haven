@@ -1,7 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 
-const { buildQueries } = require('../queries');
+const { buildQueries, singularize } = require('../queries');
 const { scoreCandidate } = require('../match');
 
 const product = {
@@ -19,6 +19,10 @@ test('buildQueries prioritizes category, capacity, and variant searches', () => 
     'telescope eyepiece case 6 eyepieces',
     'telescope eyepiece case black',
   ]);
+});
+
+test('singularize safely converts cases to case', () => {
+  assert.equal(singularize('cases'), 'case');
 });
 
 test('buildQueries chooses a specific capacity over generic style details', () => {
@@ -106,6 +110,30 @@ test('scoreCandidate publishes a strongly matching candidate with two unique val
   assert.equal(result.decision, 'publish');
   assert.ok(result.score >= 85);
   assert.ok(Array.isArray(result.reasons));
+});
+
+test('scoreCandidate publishes a high-confidence declared source candidate', () => {
+  const declaredCandidate = {
+    platform: 'ebay',
+    sourceId: 'listing-42',
+    sourceUrl: 'https://example.test/listing-42',
+    capturedAt: '2026-07-31T00:00:00.000Z',
+    title: 'Premium Telescope Eyepiece Case - holds 6 eyepieces',
+    category: 'telescope-accessories',
+    specifications: { Capacity: '6 eyepieces' },
+    materials: ['foam'],
+    variants: [{ name: 'Color', options: ['Black'] }],
+    images: [
+      { url: 'https://example.test/a.jpg', valid: true, fingerprint: 'a' },
+      { url: 'https://example.test/b.jpg', valid: true, fingerprint: 'b' },
+    ],
+    sourceMethod: 'api',
+  };
+
+  const result = scoreCandidate(product, declaredCandidate);
+
+  assert.equal(result.decision, 'publish');
+  assert.equal(result.score, 100);
 });
 
 test('scoreCandidate never publishes without two distinct valid image fingerprints', () => {

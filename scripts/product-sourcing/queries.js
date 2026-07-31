@@ -12,7 +12,10 @@ function readable(value) {
 
 function singularize(word) {
   if (word.endsWith('ies') && word.length > 3) return `${word.slice(0, -3)}y`;
-  if (word.endsWith('ses')) return word.slice(0, -2);
+  if (word.endsWith('sses')) return word.slice(0, -2);
+  if (word.endsWith('ses')) {
+    return word.slice(0, -1).endsWith('se') ? word.slice(0, -1) : word.slice(0, -2);
+  }
   if (word.endsWith('s') && !word.endsWith('ss')) return word.slice(0, -1);
   return word;
 }

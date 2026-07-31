@@ -19,6 +19,7 @@
  * @property {string} sourceUrl
  * @property {string} capturedAt
  * @property {string} title
+ * @property {string} category
  * @property {string} [sku]
  * @property {number} [price]
  * @property {string} [currency]
