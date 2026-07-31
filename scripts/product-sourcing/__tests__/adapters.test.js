@@ -186,6 +186,7 @@ test('HTTP client rejects public URLs whose hostname resolves to a private addre
 test('public fallback rejects a Playwright redirect outside the marketplace before extracting content', async () => {
   let extracted = false;
   const page = {
+    route: async () => {},
     goto: async () => ({ status: () => 200 }),
     url: () => 'https://outside.test/itm/123',
     title: async () => { extracted = true; return 'outside'; },
@@ -207,8 +208,92 @@ test('public fallback rejects a Playwright redirect outside the marketplace befo
   assert.equal(extracted, false);
 });
 
+test('public fallback aborts an off-marketplace redirect before Playwright sends it', async () => {
+  const unsafeUrl = 'https://outside.test/itm/123';
+  const networkRequests = [];
+  let routeHandler;
+  let aborted = false;
+  const page = {
+    route: async (_pattern, handler) => { routeHandler = handler; },
+    goto: async () => {
+      if (!routeHandler) {
+        networkRequests.push(unsafeUrl);
+        return { status: () => 200 };
+      }
+      await routeHandler({
+        request: () => ({ isNavigationRequest: () => true, url: () => unsafeUrl }),
+        abort: async () => { aborted = true; },
+        continue: async () => { networkRequests.push(unsafeUrl); },
+      });
+      if (aborted) throw new Error('net::ERR_FAILED');
+      return { status: () => 200 };
+    },
+    url: () => unsafeUrl,
+    close: async () => {},
+  };
+  const browser = { newPage: async () => page };
+  const checkedUrls = [];
+  const client = { assertPublicUrlAllowed: async (url) => { checkedUrls.push(url); } };
+
+  await assert.rejects(
+    openPublicPage(browser, 'https://www.ebay.com/itm/123', {}, client, {
+      platform: 'ebay', searchOrigin: 'https://www.ebay.com', requireProductUrl: true,
+    }),
+    (error) => error.code === 'PUBLIC_REDIRECT_DENIED',
+  );
+
+  assert.equal(aborted, true);
+  assert.deepEqual(networkRequests, []);
+  assert.deepEqual(checkedUrls, ['https://www.ebay.com/itm/123']);
+});
+
+test('public fallback aborts a private-DNS marketplace redirect before Playwright sends it', async () => {
+  const unsafeUrl = 'https://www.ebay.com/itm/456';
+  const networkRequests = [];
+  let routeHandler;
+  let aborted = false;
+  let extracted = false;
+  const page = {
+    route: async (_pattern, handler) => { routeHandler = handler; },
+    goto: async () => {
+      await routeHandler({
+        request: () => ({ isNavigationRequest: () => true, url: () => unsafeUrl }),
+        abort: async () => { aborted = true; },
+        continue: async () => { networkRequests.push(unsafeUrl); },
+      });
+      if (aborted) throw new Error('net::ERR_FAILED');
+      return { status: () => 200 };
+    },
+    url: () => unsafeUrl,
+    title: async () => { extracted = true; return 'private'; },
+    locator: () => ({ innerText: async () => { extracted = true; return 'private'; } }),
+    close: async () => {},
+  };
+  const browser = { newPage: async () => page };
+  const checkedUrls = [];
+  const client = {
+    assertPublicUrlAllowed: async (url) => {
+      checkedUrls.push(url);
+      if (url === unsafeUrl) throw new AdapterError('private redirect', 'PUBLIC_URL_UNSAFE');
+    },
+  };
+
+  await assert.rejects(
+    openPublicPage(browser, 'https://www.ebay.com/itm/123', {}, client, {
+      platform: 'ebay', searchOrigin: 'https://www.ebay.com', requireProductUrl: true,
+    }),
+    (error) => error.code === 'PUBLIC_URL_UNSAFE',
+  );
+
+  assert.equal(aborted, true);
+  assert.deepEqual(networkRequests, []);
+  assert.deepEqual(checkedUrls, ['https://www.ebay.com/itm/123', unsafeUrl]);
+  assert.equal(extracted, false);
+});
+
 test('public fallback rejects a same-origin redirect that is not a marketplace product URL', async () => {
   const page = {
+    route: async () => {},
     goto: async () => ({ status: () => 200 }),
     url: () => 'https://www.ebay.com/sch/i.html?_nkw=case',
     close: async () => {},
@@ -226,6 +311,7 @@ test('public fallback rejects a same-origin redirect that is not a marketplace p
 
 test('public fallback rejects a Playwright redirect using a non-HTTP protocol', async () => {
   const page = {
+    route: async () => {},
     goto: async () => ({ status: () => 200 }),
     url: () => 'file:///etc/passwd',
     close: async () => {},
@@ -244,6 +330,7 @@ test('public fallback rejects a Playwright redirect using a non-HTTP protocol', 
 test('public fallback rechecks redirect DNS safety before extracting content', async () => {
   let extracted = false;
   const page = {
+    route: async () => {},
     goto: async () => ({ status: () => 200 }),
     url: () => 'https://private.test/itm/123',
     title: async () => { extracted = true; return 'private'; },

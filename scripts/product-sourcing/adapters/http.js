@@ -244,11 +244,38 @@ async function openPublicPage(browser, url, context, client, { platform, searchO
   await client.assertPublicUrlAllowed(url);
   await spacePublicRequests(context);
   const page = await browser.newPage({ userAgent: USER_AGENT });
+  const permittedOrigin = searchOrigin || new URL(url).origin;
+  let blockedNavigationError = null;
   try {
-    const response = await page.goto(url, { waitUntil: 'domcontentloaded', timeout: REQUEST_TIMEOUT_MS });
+    await page.route('**/*', async (route) => {
+      const request = route.request();
+      if (!request.isNavigationRequest()) {
+        await route.continue();
+        return;
+      }
+
+      try {
+        const targetUrl = request.url();
+        assertMarketplaceRedirect(platform, targetUrl, permittedOrigin, requireProductUrl);
+        await client.assertPublicUrlAllowed(targetUrl);
+        await route.continue();
+      } catch (error) {
+        blockedNavigationError = error;
+        await route.abort('blockedbyclient');
+      }
+    });
+
+    let response;
+    try {
+      response = await page.goto(url, { waitUntil: 'domcontentloaded', timeout: REQUEST_TIMEOUT_MS });
+    } catch (error) {
+      if (blockedNavigationError) throw blockedNavigationError;
+      throw error;
+    }
+    if (blockedNavigationError) throw blockedNavigationError;
     const finalUrl = page.url();
     await client.assertPublicUrlAllowed(finalUrl);
-    assertMarketplaceRedirect(platform, finalUrl, searchOrigin || new URL(url).origin, requireProductUrl);
+    assertMarketplaceRedirect(platform, finalUrl, permittedOrigin, requireProductUrl);
     const title = await page.title();
     const body = await page.locator('body').innerText({ timeout: 5_000 });
     if (!response || response.status() >= 400 || /captcha|sign in|log in|access denied|unusual traffic/i.test(`${title} ${body}`)) {
