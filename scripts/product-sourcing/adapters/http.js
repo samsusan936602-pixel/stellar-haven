@@ -65,9 +65,12 @@ function parseRobots(text, userAgent = USER_AGENT) {
   }
 
   const agent = userAgent.toLowerCase();
-  return groups.find((group) => group.agents.includes(agent))
-    || groups.find((group) => group.agents.includes('*'))
-    || { rules: [] };
+  const exactGroups = groups.filter((group) => group.agents.includes(agent));
+  const matchingGroups = exactGroups.length
+    ? exactGroups
+    : groups.filter((group) => group.agents.includes('*'));
+
+  return { rules: matchingGroups.flatMap((group) => group.rules) };
 }
 
 function isAllowedByRobots(url, robotsText, userAgent = USER_AGENT) {

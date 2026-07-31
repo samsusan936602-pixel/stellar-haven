@@ -141,6 +141,26 @@ test('robots rules deny protected public paths for the sourcing user agent', () 
   assert.equal(isAllowedByRobots('https://example.test/public/listing', 'User-agent: StellarHavenProductSourcing\nDisallow: /private'), true);
 });
 
+test('robots rules merge repeated exact user-agent groups before applying the longest rule', () => {
+  const robots = `User-agent: StellarHavenProductSourcing
+Allow: /
+
+User-agent: StellarHavenProductSourcing
+Disallow: /private`;
+
+  assert.equal(isAllowedByRobots('https://example.test/private/listing', robots), false);
+});
+
+test('robots exact user-agent groups take precedence over wildcard groups', () => {
+  const robots = `User-agent: *
+Disallow: /
+
+User-agent: StellarHavenProductSourcing
+Allow: /`;
+
+  assert.equal(isAllowedByRobots('https://example.test/private/listing', robots), true);
+});
+
 test('robots rules support wildcards and query-string path patterns', () => {
   const userAgent = 'StellarHavenProductSourcing';
   assert.equal(isAllowedByRobots('https://example.test/anything', `User-agent: ${userAgent}\nDisallow: /*`), false);
