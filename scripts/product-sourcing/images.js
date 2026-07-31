@@ -147,8 +147,10 @@ async function inspectImage(source, options = {}) {
   result.aspectRatio = aspectRatio;
   if (aspectRatio < 0.5 || aspectRatio > 2) result.reasons.push(reason('image aspect ratio must be between 0.5 and 2.0'));
   if (!result.edgeBackgroundUniform) result.reasons.push(reason('image edge background is not uniform'));
-  if (result.ocr.watermarkLike && !ALLOWED_TEXT_SUBCATEGORIES.has(options.subcategory)) {
+  if (result.ocr.watermarkLike) {
     result.reasons.push(reason('image contains watermark-like OCR text'));
+  } else if (result.ocr.text && !ALLOWED_TEXT_SUBCATEGORIES.has(options.subcategory)) {
+    result.reasons.push(reason('image contains OCR text outside an allowed print-text subcategory'));
   }
 
   result.valid = result.reasons.length === 0;
@@ -256,7 +258,11 @@ async function downloadAndStage(rawUrl, destination, config = {}) {
   }
   if (!['http:', 'https:'].includes(url.protocol)) throw new TypeError('image URL must use http or https');
 
-  const bytes = await requestImage(url, 5, config.maximumImageBytes ?? MAX_DOWNLOAD_BYTES);
+  const requestedMaximum = config.maximumImageBytes ?? MAX_DOWNLOAD_BYTES;
+  if (!Number.isFinite(requestedMaximum) || requestedMaximum <= 0) {
+    throw new RangeError('maximumImageBytes must be a positive finite number');
+  }
+  const bytes = await requestImage(url, 5, Math.min(requestedMaximum, MAX_DOWNLOAD_BYTES));
   await fs.mkdir(path.dirname(stagedDestination), { recursive: true });
   await fs.writeFile(stagedDestination, bytes);
   return stagedDestination;
