@@ -44,6 +44,8 @@ function createEbayAdapter({ env = process.env, http, cacheDir, publicSearch = s
   return {
     platform: 'ebay',
     async search(query, context = {}) {
+      const candidateLimit = context.config?.candidateLimitPerQuery ?? 10;
+      if (candidateLimit === 0) return [];
       const requestClient = getClient(context);
       const clientId = env.EBAY_CLIENT_ID;
       const clientSecret = env.EBAY_CLIENT_SECRET;
@@ -54,6 +56,7 @@ function createEbayAdapter({ env = process.env, http, cacheDir, publicSearch = s
       const tokenResponse = await requestClient.request('https://api.ebay.com/identity/v1/oauth2/token', {
         method: 'POST',
         cache: false,
+        spacingMs: context.config?.platformRequestSpacingMs ?? 0,
         headers: {
           authorization: `Basic ${Buffer.from(`${clientId}:${clientSecret}`).toString('base64')}`,
           'content-type': 'application/x-www-form-urlencoded',
@@ -64,8 +67,9 @@ function createEbayAdapter({ env = process.env, http, cacheDir, publicSearch = s
       if (!token) throw new AdapterError('eBay OAuth response did not include an access token', 'AUTH_ERROR');
       const url = new URL('https://api.ebay.com/buy/browse/v1/item_summary/search');
       url.searchParams.set('q', query);
-      url.searchParams.set('limit', String(context.config?.candidateLimitPerQuery ?? 10));
+      url.searchParams.set('limit', String(candidateLimit));
       const response = await requestClient.request(url.toString(), {
+        spacingMs: context.config?.platformRequestSpacingMs ?? 0,
         headers: { authorization: `Bearer ${token}` },
       });
       const candidates = (JSON.parse(response.body).itemSummaries || []).map((item) => normalizeEbayItem(item));

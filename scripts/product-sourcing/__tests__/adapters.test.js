@@ -81,6 +81,40 @@ test('HTTP client retries an HTTP 505 server error before succeeding', async () 
   assert.equal(calls, 2);
 });
 
+test('HTTP client fails closed when robots.txt is unavailable', async () => {
+  let calls = 0;
+  const client = createHttpClient({
+    fetchImpl: async () => {
+      calls += 1;
+      return new Response('not found', { status: 404 });
+    },
+  });
+
+  await assert.rejects(
+    client.assertPublicUrlAllowed('https://example.test/listing/123'),
+    (error) => error.code === 'ROBOTS_UNAVAILABLE',
+  );
+  assert.equal(calls, 1);
+});
+
+test('HTTP client applies configured request spacing with an injected clock and sleeper', async () => {
+  let now = 0;
+  const sleeps = [];
+  const client = createHttpClient({
+    clock: () => now,
+    sleeper: async (milliseconds) => {
+      sleeps.push(milliseconds);
+      now += milliseconds;
+    },
+    fetchImpl: async () => new Response('{"items":[]}'),
+  });
+
+  await client.request('https://example.test/first', { spacingMs: 125 });
+  await client.request('https://example.test/second', { spacingMs: 125 });
+
+  assert.deepEqual(sleeps, [125]);
+});
+
 test('robots rules deny protected public paths for the sourcing user agent', () => {
   assert.equal(isAllowedByRobots('https://example.test/private/listing', 'User-agent: StellarHavenProductSourcing\nDisallow: /private'), false);
   assert.equal(isAllowedByRobots('https://example.test/public/listing', 'User-agent: StellarHavenProductSourcing\nDisallow: /private'), true);
@@ -151,7 +185,7 @@ test('a shared default adapter selects the cache directory from each search cont
   assert.ok(fs.readdirSync(path.join(secondCacheDir, 'http')).length > 0);
 });
 
-test('adapters retain an explicit zero candidate limit for API and public searches', async () => {
+test('adapters treat an explicit zero candidate limit as a no-op', async () => {
   const context = { config: { candidateLimitPerQuery: 0 }, disablePublicFallback: true };
   const urls = [];
   const apiClient = {
@@ -175,10 +209,53 @@ test('adapters retain an explicit zero candidate limit for API and public search
   }).search('case', context);
   await createEbayAdapter({ env: {}, publicSearch }).search('case', context);
 
-  assert.match(urls.find((entry) => entry.url.includes('ebay.com/buy')).url, /limit=0/);
-  assert.match(urls.find((entry) => entry.url.includes('etsy.com')).url, /limit=0/);
-  assert.equal(JSON.parse(urls.find((entry) => entry.url.includes('amazon.com')).body).ItemCount, 0);
-  assert.equal(publicContexts[0].context.config.candidateLimitPerQuery, 0);
+  assert.deepEqual(urls, []);
+  assert.equal(publicContexts.length, 0);
+});
+
+test('zero candidate limits avoid eBay and Amazon API requests', async () => {
+  let requests = 0;
+  const noRequestClient = { request: async () => { requests += 1; throw new Error('unexpected API request'); } };
+  const context = { config: { candidateLimitPerQuery: 0 } };
+
+  const ebay = await createEbayAdapter({
+    env: { EBAY_CLIENT_ID: 'id', EBAY_CLIENT_SECRET: 'secret' },
+    http: noRequestClient,
+  }).search('case', context);
+  const amazon = await createAmazonAdapter({
+    env: {
+      AMAZON_PAAPI_ACCESS_KEY: 'key', AMAZON_PAAPI_SECRET_KEY: 'secret', AMAZON_PAAPI_PARTNER_TAG: 'tag', AMAZON_PAAPI_REGION: 'us-east-1',
+    },
+    http: noRequestClient,
+  }).search('case', context);
+
+  assert.deepEqual(ebay, []);
+  assert.deepEqual(amazon, []);
+  assert.equal(requests, 0);
+});
+
+test('official marketplace API calls receive the configured request spacing', async () => {
+  const requests = [];
+  const client = {
+    async request(url, options = {}) {
+      requests.push({ url: String(url), options });
+      if (String(url).includes('/oauth2/token')) return { body: '{"access_token":"token"}' };
+      if (String(url).includes('amazon')) return { body: '{"SearchResult":{"Items":[]}}' };
+      return { body: '{"itemSummaries":[]}' };
+    },
+  };
+  const context = { config: { platformRequestSpacingMs: 125 }, disablePublicFallback: true };
+
+  await createEbayAdapter({ env: { EBAY_CLIENT_ID: 'id', EBAY_CLIENT_SECRET: 'secret' }, http: client }).search('case', context);
+  await createAmazonAdapter({
+    env: {
+      AMAZON_PAAPI_ACCESS_KEY: 'key', AMAZON_PAAPI_SECRET_KEY: 'secret', AMAZON_PAAPI_PARTNER_TAG: 'tag', AMAZON_PAAPI_REGION: 'us-east-1',
+    },
+    http: client,
+  }).search('case', context);
+
+  assert.equal(requests.length, 3);
+  assert.ok(requests.every((request) => request.options.spacingMs === 125));
 });
 
 test('empty marketplace API results fall back to public search in API-first order', async () => {

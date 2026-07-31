@@ -87,6 +87,8 @@ function createAmazonAdapter({ env = process.env, http, cacheDir, publicSearch =
   return {
     platform: 'amazon',
     async search(query, context = {}) {
+      const candidateLimit = context.config?.candidateLimitPerQuery ?? 10;
+      if (candidateLimit === 0) return [];
       const requestClient = getClient(context);
       const accessKey = env.AMAZON_PAAPI_ACCESS_KEY;
       const secret = env.AMAZON_PAAPI_SECRET_KEY;
@@ -103,7 +105,7 @@ function createAmazonAdapter({ env = process.env, http, cacheDir, publicSearch =
         PartnerType: 'Associates',
         Marketplace: 'www.amazon.com',
         Resources: ['Images.Primary.Large', 'Images.Variants.Large', 'ItemInfo.Title', 'Offers.Listings.Price', 'BrowseNodeInfo.BrowseNodes'],
-        ItemCount: context.config?.candidateLimitPerQuery ?? 10,
+        ItemCount: candidateLimit,
       };
       // PA-API requires a signed request. Keep signing local and never log its authorization value.
       const body = JSON.stringify(payload);
@@ -111,6 +113,7 @@ function createAmazonAdapter({ env = process.env, http, cacheDir, publicSearch =
       const response = await requestClient.request(endpoint, {
         method: 'POST',
         cache: false,
+        spacingMs: context.config?.platformRequestSpacingMs ?? 0,
         headers,
         body,
       });

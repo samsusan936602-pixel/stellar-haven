@@ -21,6 +21,13 @@ class RobotsDeniedError extends AdapterError {
   }
 }
 
+class RobotsUnavailableError extends AdapterError {
+  constructor(origin) {
+    super(`robots.txt is unavailable for ${origin}`, 'ROBOTS_UNAVAILABLE');
+    this.name = 'RobotsUnavailableError';
+  }
+}
+
 function cachePath(cacheDir, namespace, key) {
   return path.join(cacheDir, namespace, `${crypto.createHash('sha256').update(key).digest('hex')}.json`);
 }
@@ -66,8 +73,9 @@ function isAllowedByRobots(url, robotsText, userAgent = USER_AGENT) {
   return matching[0].type === 'allow';
 }
 
-function createHttpClient({ cacheDir, fetchImpl = fetch, userAgent = USER_AGENT } = {}) {
+function createHttpClient({ cacheDir, fetchImpl = fetch, userAgent = USER_AGENT, clock = () => Date.now(), sleeper = wait } = {}) {
   const robotsByOrigin = new Map();
+  let lastRequestAt = null;
 
   async function readCache(namespace, key) {
     if (!cacheDir) return null;
@@ -87,6 +95,7 @@ function createHttpClient({ cacheDir, fetchImpl = fetch, userAgent = USER_AGENT 
   }
 
   async function request(url, options = {}) {
+    const { spacingMs = 0, ...fetchOptions } = options;
     const method = (options.method || 'GET').toUpperCase();
     const shouldCache = method === 'GET' && options.cache !== false;
     if (shouldCache) {
@@ -94,12 +103,18 @@ function createHttpClient({ cacheDir, fetchImpl = fetch, userAgent = USER_AGENT 
       if (cached) return cached;
     }
 
+    if (spacingMs > 0 && lastRequestAt !== null) {
+      const remaining = spacingMs - (clock() - lastRequestAt);
+      if (remaining > 0) await sleeper(remaining);
+    }
+    lastRequestAt = clock();
+
     let response;
     for (let attempt = 0; attempt <= RETRY_DELAYS_MS.length; attempt += 1) {
       response = await fetchImpl(url, {
-        ...options,
-        headers: { 'user-agent': userAgent, ...(options.headers || {}) },
-        signal: options.signal || AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+        ...fetchOptions,
+        headers: { 'user-agent': userAgent, ...(fetchOptions.headers || {}) },
+        signal: fetchOptions.signal || AbortSignal.timeout(REQUEST_TIMEOUT_MS),
       });
       const retryable = response.status === 429 || (response.status >= 500 && response.status < 600);
       if (!retryable || attempt === RETRY_DELAYS_MS.length) break;
@@ -129,9 +144,8 @@ function createHttpClient({ cacheDir, fetchImpl = fetch, userAgent = USER_AGENT 
           const response = await request(robotsUrl, { cache: false });
           await writeCache('robots', origin, response);
           robotsByOrigin.set(origin, response.body);
-        } catch (error) {
-          if (error.code !== 'HTTP_ERROR') throw error;
-          robotsByOrigin.set(origin, '');
+        } catch {
+          throw new RobotsUnavailableError(origin);
         }
       }
     }
@@ -259,6 +273,7 @@ module.exports = {
   REQUEST_TIMEOUT_MS,
   USER_AGENT,
   RobotsDeniedError,
+  RobotsUnavailableError,
   createHttpClient,
   isAllowedByRobots,
   isMarketplaceProductUrl,
