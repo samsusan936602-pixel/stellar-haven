@@ -188,15 +188,20 @@ async function stageProductUpdate(run, update) {
     throw new Error(`cannot stage a run with status ${run.manifest.status}`);
   }
 
-  const currentProducts = await readProducts(run.config.productsPath);
+  const publicProducts = await readProducts(run.config.productsPath);
+  const stagedProductsPath = path.join(run.stagingDir, run.manifest.products.staged);
+  const currentProducts = run.manifest.status === 'staged' && await fileExists(stagedProductsPath)
+    ? await readProducts(stagedProductsPath)
+    : publicProducts;
   let products = update.products;
-  let previousProducts = currentProducts;
+  let previousProducts = publicProducts;
   if (products !== undefined) {
     if (!Array.isArray(products)) throw new TypeError('update.products must be an array');
   } else if (update.product) {
     const replacement = replaceProduct(currentProducts, update.product);
     products = replacement.products;
-    previousProducts = [replacement.previous];
+    const publicProduct = publicProducts.find((item) => item?.id === update.product.id || item?.slug === update.product.slug);
+    previousProducts = [publicProduct || replacement.previous];
   } else {
     throw new TypeError('update must include product or products');
   }
@@ -240,6 +245,44 @@ async function renameIntoPlace(source, destination) {
   await fs.rename(source, destination);
 }
 
+async function validateBackups(run, manifest) {
+  if (!manifest.products?.existed || manifest.products.backup !== 'products.json' || manifest.products.staged !== 'products.json') {
+    throw new Error('run manifest does not contain a valid products backup');
+  }
+  if (!(await fileExists(path.join(run.backupDir, 'products.json')))) {
+    throw new Error('run products backup does not exist');
+  }
+  for (const image of manifest.images || []) {
+    const name = safeManifestImage(image);
+    if (image.existed && !(await fileExists(path.join(run.backupDir, 'images', name)))) {
+      throw new Error(`run image backup does not exist: ${name}`);
+    }
+  }
+}
+
+async function removePublicFile(destination) {
+  try {
+    const stat = await fs.lstat(destination);
+    if (stat.isDirectory()) return;
+    await fs.rm(destination, { force: true });
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+  }
+}
+
+async function restorePublicBackups(run, manifest) {
+  await copyIntoPlace(path.join(run.backupDir, 'products.json'), run.config.productsPath);
+  for (const image of manifest.images || []) {
+    const name = safeManifestImage(image);
+    const destination = path.join(run.config.productImagesDir, name);
+    if (image.existed) {
+      await copyIntoPlace(path.join(run.backupDir, 'images', name), destination);
+    } else {
+      await removePublicFile(destination);
+    }
+  }
+}
+
 /** Atomically renames every staged replacement into its public location. */
 async function publishRun(run) {
   if (!run?.manifest || run.manifest.status !== 'staged') {
@@ -248,16 +291,38 @@ async function publishRun(run) {
   run.manifest.status = 'publishing';
   await writeManifest(run);
 
-  await renameIntoPlace(
-    path.join(run.stagingDir, run.manifest.products.staged),
-    run.config.productsPath,
-  );
-  for (const image of run.manifest.images) {
-    if (!image.staged) continue;
+  try {
     await renameIntoPlace(
-      path.join(run.stagingDir, image.staged),
-      path.join(run.config.productImagesDir, image.name),
+      path.join(run.stagingDir, run.manifest.products.staged),
+      run.config.productsPath,
     );
+    for (const image of run.manifest.images) {
+      if (!image.staged) continue;
+      await renameIntoPlace(
+        path.join(run.stagingDir, image.staged),
+        path.join(run.config.productImagesDir, image.name),
+      );
+    }
+  } catch (error) {
+    let rollbackError;
+    try {
+      await validateBackups(run, run.manifest);
+      await restorePublicBackups(run, run.manifest);
+      run.manifest.status = 'rolled_back';
+      run.manifest.errors.push({ message: `publish failed: ${error.message}` });
+    } catch (compensationError) {
+      rollbackError = compensationError;
+      run.manifest.status = 'rollback_failed';
+      run.manifest.errors.push({
+        message: `publish failed: ${error.message}`,
+        rollbackError: compensationError.message,
+      });
+    }
+    await writeManifest(run);
+    if (rollbackError) {
+      throw new Error(`publish failed and rollback failed: ${rollbackError.message}`);
+    }
+    throw new Error(`publish failed and public data was rolled back: ${error.message}`);
   }
   run.manifest.status = 'published';
   run.manifest.publishedAt = new Date().toISOString();
@@ -291,27 +356,15 @@ async function restoreRun(config, runId) {
     throw error;
   }
   if (manifest.runId !== runId) throw new Error('run manifest ID does not match requested run');
-  if (!manifest.products || manifest.products.backup !== 'products.json' || manifest.products.staged !== 'products.json') {
-    throw new Error('run manifest contains an invalid products backup');
+  if (manifest.status !== 'published' && manifest.status !== 'completed') {
+    throw new Error('only published or completed runs can be restored');
   }
 
   run.manifest = manifest;
+  await validateBackups(run, manifest);
   run.manifest.status = 'restoring';
   await writeManifest(run);
-  if (manifest.products.existed) {
-    await copyIntoPlace(path.join(run.backupDir, 'products.json'), config.productsPath);
-  } else {
-    await fs.rm(config.productsPath, { force: true });
-  }
-  for (const image of manifest.images || []) {
-    const name = safeManifestImage(image);
-    const destination = path.join(config.productImagesDir, name);
-    if (image.existed) {
-      await copyIntoPlace(path.join(run.backupDir, 'images', name), destination);
-    } else {
-      await fs.rm(destination, { force: true });
-    }
-  }
+  await restorePublicBackups(run, manifest);
   run.manifest.status = 'restored';
   run.manifest.restoredAt = new Date().toISOString();
   await writeManifest(run);

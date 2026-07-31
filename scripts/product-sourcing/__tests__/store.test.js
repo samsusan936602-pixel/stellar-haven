@@ -112,3 +112,57 @@ test('restoreRun rejects a run ID containing path separators', async (t) => {
   await assert.rejects(restoreRun(config, '../other-run'), /path separators/);
   await assert.rejects(restoreRun(config, 'run\\other'), /path separators/);
 });
+
+test('restoreRun refuses a fresh run and leaves public products untouched', async (t) => {
+  const config = await temporaryProject(t);
+  const run = await createRun(config, { runId: 'fresh-run' });
+
+  await assert.rejects(restoreRun(config, run.runId), /published or completed/);
+  const products = JSON.parse(await fs.readFile(config.productsPath, 'utf8'));
+  assert.equal(products[0].title, 'Old');
+  assert.equal(await fs.readFile(path.join(config.productImagesDir, 'old.jpg'), 'utf8'), 'old image');
+});
+
+test('publishRun compensates after an image rename failure and keeps the run rollback-safe', async (t) => {
+  const config = await temporaryProject(t);
+  const run = await createRun(config, { runId: 'failed-publish' });
+  const stagedImage = path.join(run.stagingDir, 'will-fail.webp');
+  const blockedDestination = path.join(config.productImagesDir, 'will-fail.webp');
+  await fs.writeFile(stagedImage, 'new image');
+  await fs.mkdir(blockedDestination);
+  const updatedProduct = applyCandidate({
+    id: 'prod_1', slug: 'eyepiece-case', title: 'Old', images: ['/images/products/old.jpg'],
+  }, candidate, ['/images/products/will-fail.webp']);
+  await stageProductUpdate(run, {
+    product: updatedProduct,
+    stagedImages: [{ source: stagedImage, destination: '/images/products/will-fail.webp' }],
+  });
+
+  await assert.rejects(publishRun(run), /publish failed/);
+  const products = JSON.parse(await fs.readFile(config.productsPath, 'utf8'));
+  assert.equal(products[0].title, 'Old');
+  assert.equal(await fs.readFile(path.join(config.productImagesDir, 'old.jpg'), 'utf8'), 'old image');
+  assert.equal((await fs.stat(blockedDestination)).isDirectory(), true);
+  const manifest = JSON.parse(await fs.readFile(run.manifestPath, 'utf8'));
+  assert.equal(manifest.status, 'rolled_back');
+});
+
+test('stageProductUpdate accumulates multiple product changes in one staged products file', async (t) => {
+  const config = await temporaryProject(t);
+  const products = JSON.parse(await fs.readFile(config.productsPath, 'utf8'));
+  products.push({ id: 'prod_2', slug: 'filter-case', title: 'Filter Case', images: [] });
+  await fs.writeFile(config.productsPath, JSON.stringify(products, null, 2));
+  const run = await createRun(config, { runId: 'cumulative-stage' });
+
+  await stageProductUpdate(run, {
+    product: applyCandidate(products[0], candidate, ['/images/products/first.webp']),
+  });
+  await stageProductUpdate(run, {
+    product: applyCandidate(products[1], { ...candidate, title: 'New Filter Case', sourceId: '456' }, ['/images/products/second.webp']),
+  });
+
+  const stagedProducts = JSON.parse(await fs.readFile(path.join(run.stagingDir, 'products.json'), 'utf8'));
+  assert.equal(stagedProducts[0].title, 'New Case');
+  assert.equal(stagedProducts[1].title, 'New Filter Case');
+  assert.equal(run.manifest.entries.length, 2);
+});
