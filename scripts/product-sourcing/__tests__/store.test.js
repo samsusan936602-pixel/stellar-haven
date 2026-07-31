@@ -181,6 +181,7 @@ test('restoreRun resumes an interrupted publishing run without making a failed r
   await fs.mkdir(config.productsPath);
   await assert.rejects(restoreRun(config, run.runId));
   assert.equal(JSON.parse(await fs.readFile(run.manifestPath, 'utf8')).status, 'publishing');
+  await assert.rejects(fs.access(path.join(config.runsDir, 'catalog.lock')));
 
   await fs.rm(config.productsPath, { recursive: true });
   await fs.writeFile(config.productsPath, JSON.stringify([{ id: 'prod_1', title: 'Partial state' }]));
@@ -197,15 +198,23 @@ test('catalog lock and fingerprint prevent run B from clobbering run A', async (
   const runB = await createRun(config, { runId: 'run-b' });
   const oldProduct = { id: 'prod_1', slug: 'eyepiece-case', title: 'Old', images: ['/images/products/old.jpg'] };
   await stageProductUpdate(runA, { product: applyCandidate(oldProduct, candidate, []) });
-  await assert.rejects(
-    stageProductUpdate(runB, { product: applyCandidate(oldProduct, { ...candidate, title: 'Run B' }, []) }),
-    /catalog is locked/,
-  );
-
-  await fs.writeFile(config.productsPath, JSON.stringify([{ ...oldProduct, title: 'External edit' }]));
-  await assert.rejects(publishRun(runA), /catalog changed since staging/);
+  await stageProductUpdate(runB, { product: applyCandidate(oldProduct, { ...candidate, title: 'Run B' }, []) });
+  await publishRun(runA);
+  await assert.rejects(publishRun(runB), /catalog changed since staging/);
   const products = JSON.parse(await fs.readFile(config.productsPath, 'utf8'));
-  assert.equal(products[0].title, 'External edit');
+  assert.equal(products[0].title, 'New Case');
+});
+
+test('concurrent publish calls for the same run cannot re-enter its catalog lock', async (t) => {
+  const config = await temporaryProject(t);
+  const run = await createRun(config, { runId: 'same-run-lock' });
+  const oldProduct = { id: 'prod_1', slug: 'eyepiece-case', title: 'Old', images: ['/images/products/old.jpg'] };
+  await stageProductUpdate(run, { product: applyCandidate(oldProduct, candidate, []) });
+
+  const results = await Promise.allSettled([publishRun(run), publishRun(run)]);
+  assert.equal(results.filter((result) => result.status === 'fulfilled').length, 1);
+  assert.equal(results.filter((result) => result.status === 'rejected').length, 1);
+  assert.match(results.find((result) => result.status === 'rejected').reason.message, /catalog is locked/);
 });
 
 test('createRun rejects a symlinked runs directory that escapes the configured project', async (t) => {

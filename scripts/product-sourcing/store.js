@@ -205,7 +205,9 @@ async function readCatalogLock(run) {
     if (stat.isSymbolicLink()) throw new RangeError('catalog lock cannot be a symbolic link');
     if (!stat.isFile()) throw new Error('catalog lock is not a file');
     const lock = JSON.parse(await fs.readFile(location, 'utf8'));
-    if (!lock?.runId || typeof lock.runId !== 'string') throw new Error('catalog lock is invalid');
+    if (!lock?.runId || typeof lock.runId !== 'string' || !/^[a-f\d]{64}$/i.test(lock.ownerToken || '')) {
+      throw new Error('catalog lock is invalid');
+    }
     return lock;
   } catch (error) {
     if (error.code === 'ENOENT') return undefined;
@@ -215,27 +217,30 @@ async function readCatalogLock(run) {
 
 async function acquireCatalogLock(run) {
   const location = catalogLockPath(run);
+  const lease = { runId: run.runId, ownerToken: crypto.randomBytes(32).toString('hex') };
   try {
     const handle = await fs.open(location, 'wx', 0o600);
     try {
-      await handle.writeFile(JSON.stringify({ runId: run.runId, createdAt: new Date().toISOString() }));
+      await handle.writeFile(JSON.stringify({ ...lease, createdAt: new Date().toISOString() }));
     } finally {
       await handle.close();
     }
   } catch (error) {
     if (error.code !== 'EEXIST') throw error;
     const lock = await readCatalogLock(run);
-    if (lock?.runId !== run.runId) throw new Error(`catalog is locked by run ${lock?.runId || 'unknown'}`);
+    throw new Error(`catalog is locked by run ${lock?.runId || 'unknown'}`);
   }
-  run.manifest.catalogLock = { runId: run.runId };
+  run.manifest.catalogLock = { runId: run.runId, acquiredAt: new Date().toISOString() };
+  return lease;
 }
 
-async function releaseCatalogLock(run) {
+async function releaseCatalogLock(run, lease) {
   const lock = await readCatalogLock(run);
   if (!lock) return;
-  if (lock.runId !== run.runId) throw new Error(`catalog lock is owned by run ${lock.runId}`);
+  if (lock.runId !== lease?.runId || lock.ownerToken !== lease?.ownerToken) {
+    throw new Error(`catalog lock is owned by run ${lock.runId}`);
+  }
   await fs.rm(catalogLockPath(run), { force: true });
-  if (run.manifest.catalogLock) run.manifest.catalogLock.releasedAt = new Date().toISOString();
 }
 
 async function ensureCatalogVersion(run) {
@@ -252,7 +257,6 @@ async function ensureCatalogVersion(run) {
 async function markCatalogConflict(run, error) {
   run.manifest.status = 'conflicted';
   run.manifest.errors.push({ message: error.message });
-  await releaseCatalogLock(run);
   await writeManifest(run);
 }
 
@@ -304,63 +308,67 @@ async function stageProductUpdate(run, update) {
     throw new Error(`cannot stage a run with status ${run.manifest.status}`);
   }
 
-  await acquireCatalogLock(run);
+  const lease = await acquireCatalogLock(run);
   try {
-    await ensureCatalogVersion(run);
-  } catch (error) {
-    await markCatalogConflict(run, error);
-    throw error;
-  }
-  const publicProducts = await readProducts(run.config.productsPath);
-  const stagedProductsPath = path.join(run.stagingDir, run.manifest.products.staged);
-  const currentProducts = run.manifest.status === 'staged' && await fileExists(stagedProductsPath)
-    ? await readProducts(stagedProductsPath)
-    : publicProducts;
-  let products = update.products;
-  let previousProducts = publicProducts;
-  if (products !== undefined) {
-    if (!Array.isArray(products)) throw new TypeError('update.products must be an array');
-  } else if (update.product) {
-    const replacement = replaceProduct(currentProducts, update.product);
-    products = replacement.products;
-    const publicProduct = publicProducts.find((item) => item?.id === update.product.id || item?.slug === update.product.slug);
-    previousProducts = [publicProduct || replacement.previous];
-  } else {
-    throw new TypeError('update must include product or products');
-  }
+    try {
+      await ensureCatalogVersion(run);
+    } catch (error) {
+      await markCatalogConflict(run, error);
+      throw error;
+    }
+    const publicProducts = await readProducts(run.config.productsPath);
+    const stagedProductsPath = path.join(run.stagingDir, run.manifest.products.staged);
+    const currentProducts = run.manifest.status === 'staged' && await fileExists(stagedProductsPath)
+      ? await readProducts(stagedProductsPath)
+      : publicProducts;
+    let products = update.products;
+    let previousProducts = publicProducts;
+    if (products !== undefined) {
+      if (!Array.isArray(products)) throw new TypeError('update.products must be an array');
+    } else if (update.product) {
+      const replacement = replaceProduct(currentProducts, update.product);
+      products = replacement.products;
+      const publicProduct = publicProducts.find((item) => item?.id === update.product.id || item?.slug === update.product.slug);
+      previousProducts = [publicProduct || replacement.previous];
+    } else {
+      throw new TypeError('update must include product or products');
+    }
 
-  if (!run.manifest.products.existed) {
-    run.manifest.products.existed = await copyBackup(
-      run.config.productsPath,
-      path.join(run.backupDir, run.manifest.products.backup),
-    );
-  }
+    if (!run.manifest.products.existed) {
+      run.manifest.products.existed = await copyBackup(
+        run.config.productsPath,
+        path.join(run.backupDir, run.manifest.products.backup),
+      );
+    }
 
-  const stagedImages = await stageImages(run, update.stagedImages || update.images);
-  const oldImageNames = previousProducts.flatMap(productImageNames);
-  const imageNames = new Set([...oldImageNames, ...stagedImages.map(({ name }) => name)]);
-  for (const name of imageNames) {
-    if (run.manifest.images.some((image) => image.name === name)) continue;
-    const existed = await copyBackup(
-      path.join(run.config.productImagesDir, name),
-      path.join(run.backupDir, 'images', name),
-    );
-    run.manifest.images.push({ name, backup: path.join('images', name), existed });
-  }
+    const stagedImages = await stageImages(run, update.stagedImages || update.images);
+    const oldImageNames = previousProducts.flatMap(productImageNames);
+    const imageNames = new Set([...oldImageNames, ...stagedImages.map(({ name }) => name)]);
+    for (const name of imageNames) {
+      if (run.manifest.images.some((image) => image.name === name)) continue;
+      const existed = await copyBackup(
+        path.join(run.config.productImagesDir, name),
+        path.join(run.backupDir, 'images', name),
+      );
+      run.manifest.images.push({ name, backup: path.join('images', name), existed });
+    }
 
-  await atomicWriteJson(path.join(run.stagingDir, run.manifest.products.staged), products);
-  for (const staged of stagedImages) {
-    const existing = run.manifest.images.find((image) => image.name === staged.name);
-    existing.staged = staged.staged;
+    await atomicWriteJson(path.join(run.stagingDir, run.manifest.products.staged), products);
+    for (const staged of stagedImages) {
+      const existing = run.manifest.images.find((image) => image.name === staged.name);
+      existing.staged = staged.staged;
+    }
+    run.manifest.entries.push({
+      id: update.product?.id,
+      slug: update.product?.slug,
+      stagedImages: stagedImages.map(({ name }) => name),
+    });
+    run.manifest.status = 'staged';
+    await writeManifest(run);
+    return run;
+  } finally {
+    await releaseCatalogLock(run, lease);
   }
-  run.manifest.entries.push({
-    id: update.product?.id,
-    slug: update.product?.slug,
-    stagedImages: stagedImages.map(({ name }) => name),
-  });
-  run.manifest.status = 'staged';
-  await writeManifest(run);
-  return run;
 }
 
 async function renameIntoPlace(source, destination) {
@@ -411,56 +419,57 @@ async function publishRun(run) {
   if (!run?.manifest || run.manifest.status !== 'staged') {
     throw new Error('only staged runs can be published');
   }
+  const lease = await acquireCatalogLock(run);
   try {
-    await acquireCatalogLock(run);
     await ensureCatalogVersion(run);
   } catch (error) {
-    if (error.message === 'catalog changed since staging') await markCatalogConflict(run, error);
+    if (error.message === 'catalog changed since staging') {
+      await markCatalogConflict(run, error);
+    }
+    await releaseCatalogLock(run, lease);
     throw error;
   }
-  run.manifest.status = 'publishing';
-  await writeManifest(run);
-
   try {
-    await renameIntoPlace(
-      path.join(run.stagingDir, run.manifest.products.staged),
-      run.config.productsPath,
-    );
-    for (const image of run.manifest.images) {
-      if (!image.staged) continue;
-      await renameIntoPlace(
-        path.join(run.stagingDir, image.staged),
-        path.join(run.config.productImagesDir, image.name),
-      );
-    }
-  } catch (error) {
-    let rollbackError;
-    try {
-      await validateBackups(run, run.manifest);
-      await restorePublicBackups(run, run.manifest);
-      run.manifest.status = 'rolled_back';
-      run.manifest.errors.push({ message: `publish failed: ${error.message}` });
-    } catch (compensationError) {
-      rollbackError = compensationError;
-      run.manifest.status = 'rollback_failed';
-      run.manifest.errors.push({
-        message: `publish failed: ${error.message}`,
-        rollbackError: compensationError.message,
-      });
-    }
+    run.manifest.status = 'publishing';
     await writeManifest(run);
-    if (rollbackError) {
-      await releaseCatalogLock(run);
-      throw new Error(`publish failed and rollback failed: ${rollbackError.message}`);
+    try {
+      await renameIntoPlace(
+        path.join(run.stagingDir, run.manifest.products.staged),
+        run.config.productsPath,
+      );
+      for (const image of run.manifest.images) {
+        if (!image.staged) continue;
+        await renameIntoPlace(
+          path.join(run.stagingDir, image.staged),
+          path.join(run.config.productImagesDir, image.name),
+        );
+      }
+    } catch (error) {
+      let rollbackError;
+      try {
+        await validateBackups(run, run.manifest);
+        await restorePublicBackups(run, run.manifest);
+        run.manifest.status = 'rolled_back';
+        run.manifest.errors.push({ message: `publish failed: ${error.message}` });
+      } catch (compensationError) {
+        rollbackError = compensationError;
+        run.manifest.status = 'rollback_failed';
+        run.manifest.errors.push({
+          message: `publish failed: ${error.message}`,
+          rollbackError: compensationError.message,
+        });
+      }
+      await writeManifest(run);
+      if (rollbackError) throw new Error(`publish failed and rollback failed: ${rollbackError.message}`);
+      throw new Error(`publish failed and public data was rolled back: ${error.message}`);
     }
-    await releaseCatalogLock(run);
-    throw new Error(`publish failed and public data was rolled back: ${error.message}`);
+    run.manifest.status = 'published';
+    run.manifest.publishedAt = new Date().toISOString();
+    await writeManifest(run);
+    return run;
+  } finally {
+    await releaseCatalogLock(run, lease);
   }
-  run.manifest.status = 'published';
-  run.manifest.publishedAt = new Date().toISOString();
-  await writeManifest(run);
-  await releaseCatalogLock(run);
-  return run;
 }
 
 function safeManifestImage(image) {
@@ -494,14 +503,17 @@ async function restoreRun(config, runId) {
   }
 
   run.manifest = manifest;
-  await acquireCatalogLock(run);
-  await validateBackups(run, manifest);
-  await restorePublicBackups(run, manifest);
-  run.manifest.status = 'restored';
-  run.manifest.restoredAt = new Date().toISOString();
-  await writeManifest(run);
-  await releaseCatalogLock(run);
-  return run;
+  const lease = await acquireCatalogLock(run);
+  try {
+    await validateBackups(run, manifest);
+    await restorePublicBackups(run, manifest);
+    run.manifest.status = 'restored';
+    run.manifest.restoredAt = new Date().toISOString();
+    await writeManifest(run);
+    return run;
+  } finally {
+    await releaseCatalogLock(run, lease);
+  }
 }
 
 module.exports = {
