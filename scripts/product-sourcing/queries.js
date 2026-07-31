@@ -44,9 +44,12 @@ function specificationScore(key, value) {
   const wordCount = normalizedValue.split(' ').filter(Boolean).length;
   const isGeneric = GENERIC_SPECIFICATION_KEYS.has(normalizedKey);
   const isSpecific = SPECIFIC_SPECIFICATION_KEYWORDS.some((word) => normalizedKey.includes(word));
+  const specificityTier = isSpecific ? 2 : isGeneric ? 0 : 1;
 
-  return (isSpecific ? 100 : 0) - (isGeneric ? 100 : 0)
-    + (wordCount * 10) + Math.min(normalizedValue.length, 50) / 10;
+  // Tiering is deliberately stronger than the capped detail bonus: capacity and
+  // dimensions must remain more informative than arbitrarily long style copy.
+  return (specificityTier * 100)
+    + (Math.min(wordCount, 5) * 10) + Math.min(normalizedValue.length, 50) / 10;
 }
 
 function firstUsefulSpecification(specifications) {
@@ -69,10 +72,13 @@ function firstUsefulSpecification(specifications) {
  */
 function buildQueries(product = {}) {
   const queries = [];
+  const queryKeys = new Set();
   const add = (query) => {
     const normalized = readable(query);
-    if (normalized && !queries.includes(normalized) && queries.length < 5) {
+    const key = normalized.toLowerCase();
+    if (normalized && !queryKeys.has(key) && queries.length < 5) {
       queries.push(normalized);
+      queryKeys.add(key);
     }
   };
 

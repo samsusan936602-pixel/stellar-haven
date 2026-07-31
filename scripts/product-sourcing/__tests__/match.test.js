@@ -35,6 +35,17 @@ test('buildQueries chooses a specific capacity over generic style details', () =
   assert.equal(queries[1], 'telescope field eyepiece case 6 eyepieces with foam dividers');
 });
 
+test('buildQueries always prioritizes capacity over a long style description', () => {
+  const style = Array.from({ length: 22 }, (_, index) => `detail${index + 1}`).join(' ');
+  const queries = buildQueries({
+    title: 'Field Eyepiece Case',
+    category: 'telescope-accessories',
+    specifications: { Capacity: '6', Style: style },
+  });
+
+  assert.equal(queries[1], 'telescope field eyepiece case 6');
+});
+
 test('buildQueries keeps tag searches ordered, unique, nonblank, and capped at five', () => {
   const queries = buildQueries({
     title: 'Observatory Storage Case',
@@ -58,6 +69,23 @@ test('buildQueries keeps tag searches ordered, unique, nonblank, and capped at f
   assert.ok(queries.length <= 5);
   assert.equal(new Set(queries).size, queries.length);
   assert.ok(queries.every(Boolean));
+});
+
+test('buildQueries de-duplicates case-insensitively and orders tags without variants', () => {
+  const queries = buildQueries({
+    title: 'Observatory Storage Case',
+    category: 'telescope-accessories',
+    specifications: { Capacity: '8 eyepieces' },
+    tags: ['Travel', ' travel ', 'Waterproof', 'Padded'],
+  });
+
+  assert.deepEqual(queries, [
+    'Observatory Storage Case telescope accessories',
+    'telescope observatory storage case 8 eyepieces',
+    'Observatory Storage Case Travel',
+    'Observatory Storage Case Waterproof',
+    'Observatory Storage Case Padded',
+  ]);
 });
 
 test('scoreCandidate publishes a strongly matching candidate with two unique valid images', () => {
