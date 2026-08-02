@@ -13,12 +13,17 @@ export interface Product {
   materials: string[];
   variants: { name: string; options: string[] }[];
   images: string[];
+  sourceId?: string;
   sourceUrl?: string;
   sourceSnapshot?: {
-    platform: string;
-    sourceId: string;
+    platform?: string;
+    sourceId?: string;
     sourceUrl: string;
-    capturedAt: string;
+    source?: unknown;
+    license?: string;
+    author?: unknown;
+    attribution?: unknown;
+    capturedAt?: string;
     currency?: string;
     price?: number;
     availability?: string;
