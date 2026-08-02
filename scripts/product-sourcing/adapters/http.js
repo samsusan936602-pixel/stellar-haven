@@ -243,10 +243,11 @@ function createHttpClient({
     } catch {
       throw new AdapterError(`Public host cannot be resolved: ${parsed.hostname}`, 'PUBLIC_URL_UNSAFE');
     }
-    if (!addresses.length || addresses.some(({ address }) => isPrivateOrReservedAddress(address))) {
+    const publicAddresses = addresses.filter(({ address }) => !isPrivateOrReservedAddress(address));
+    if (!publicAddresses.length) {
       throw new AdapterError(`Public host is not safe to access: ${parsed.hostname}`, 'PUBLIC_URL_UNSAFE');
     }
-    return addresses[0];
+    return publicAddresses[0];
   }
 
   function pinLookup({ address, family }) {

@@ -229,6 +229,30 @@ test('HTTP client pins the validated public DNS address for its network request'
   ]);
 });
 
+test('HTTP client uses a pinned public DNS answer when another answer is reserved', async () => {
+  const pins = [];
+  const client = createHttpClient({
+    lookup: (_hostname, _options, callback) => callback(null, [
+      { address: '127.0.0.1', family: 4 },
+      { address: '93.184.216.34', family: 4 },
+    ]),
+    publicRequestImpl: async (url, options) => {
+      await new Promise((resolve, reject) => options.lookup(new URL(url).hostname, {}, (error, address, family) => {
+        if (error) reject(error);
+        else { pins.push({ address, family }); resolve(); }
+      }));
+      return { status: 200, headers: {}, body: url.endsWith('/robots.txt') ? 'User-agent: *\nAllow: /' : '<main>safe</main>' };
+    },
+  });
+
+  await client.requestPublic('https://marketplace.test/itm/123');
+
+  assert.deepEqual(pins, [
+    { address: '93.184.216.34', family: 4 },
+    { address: '93.184.216.34', family: 4 },
+  ]);
+});
+
 test('HTTP client refuses a robots redirect before any private destination is requested', async () => {
   const requested = [];
   const client = createHttpClient({
