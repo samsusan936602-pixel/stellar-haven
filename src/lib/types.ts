@@ -1,3 +1,21 @@
+export interface SourceImageProvenance {
+  source?: string;
+  platform?: string;
+  sourceUrl: string;
+  license: string;
+  author?: string;
+  attribution?: string;
+  query?: string;
+  apiSource?: string;
+  apiUrl?: string;
+  sourceMethod?: 'api' | 'public-page';
+}
+
+export interface SourceImage extends SourceImageProvenance {
+  url: string;
+  provenance?: SourceImageProvenance;
+}
+
 export interface Product {
   id: string;
   slug: string;
@@ -28,6 +46,10 @@ export interface Product {
     price?: number;
     availability?: string;
     sourceMethod?: 'api' | 'public-page';
+    query?: string;
+    apiSource?: string;
+    apiUrl?: string;
+    images?: SourceImage[];
   };
   inventoryStatus?: string;
   rating?: number;

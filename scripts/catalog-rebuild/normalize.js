@@ -59,10 +59,16 @@ function toSafeSlug(title, ordinal) {
 
 function sourceSnapshot(source) {
   const snapshot = {};
-  for (const field of ['source', 'sourceId', 'sourceUrl', 'license', 'author', 'attribution']) {
+  for (const field of [
+    'source', 'platform', 'sourceId', 'sourceUrl', 'license', 'author', 'attribution',
+    'query', 'apiSource', 'apiUrl', 'sourceMethod',
+  ]) {
     if (source[field] !== undefined) {
       snapshot[field] = clone(source[field]);
     }
+  }
+  if (Array.isArray(source.images) && source.images.some((image) => image?.provenance)) {
+    snapshot.images = clone(source.images);
   }
   return snapshot;
 }
