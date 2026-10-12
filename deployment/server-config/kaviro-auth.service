@@ -1,0 +1,19 @@
+[Unit]
+Description=Kaviro account service
+After=network.target
+[Service]
+User=kaviro
+Group=kaviro
+WorkingDirectory=/opt/kaviro
+Environment=AUTH_DB=/var/lib/kaviro/auth.sqlite
+Environment=PORT=8091
+ExecStart=/usr/bin/python3 /opt/kaviro/auth.py
+Restart=on-failure
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/kaviro
+[Install]
+WantedBy=multi-user.target

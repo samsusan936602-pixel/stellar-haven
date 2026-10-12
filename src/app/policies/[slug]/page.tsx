@@ -15,16 +15,16 @@ export async function generateStaticParams() {
 export async function generateMetadata({ params }: { params: Promise<{ slug: string }> }): Promise<Metadata> {
   const { slug } = await params;
   const titles: Record<string, string> = {
-    shipping: 'Shipping Policy — Stellar Haven',
-    returns: 'Return & Refund Policy — Stellar Haven',
-    privacy: 'Privacy Policy — Stellar Haven',
-    terms: 'Terms of Service — Stellar Haven',
-    accessibility: 'Accessibility — Stellar Haven',
-    refund: 'Refund Policy — Stellar Haven',
+    shipping: 'Shipping Policy — KAVIRO TRADING LLC',
+    returns: 'Return & Refund Policy — KAVIRO TRADING LLC',
+    privacy: 'Privacy Policy — KAVIRO TRADING LLC',
+    terms: 'Terms of Service — KAVIRO TRADING LLC',
+    accessibility: 'Accessibility — KAVIRO TRADING LLC',
+    refund: 'Refund Policy — KAVIRO TRADING LLC',
   };
   return {
-    title: titles[slug] || 'Policy — Stellar Haven',
-    description: 'Stellar Haven store policies and terms.',
+    title: titles[slug] || 'Policy — KAVIRO TRADING LLC',
+    description: 'KAVIRO TRADING LLC store policies and terms.',
   };
 }
 

@@ -12,11 +12,11 @@ const VALUES = [
   {
     icon: BookOpen,
     title: 'Educational Focus',
-    description: 'More than products — we provide knowledge. Each purchase includes guides and resources to deepen your understanding.',
+    description: 'More than products — we provide knowledge. Explore our learning pages for observing tips and astronomy basics.',
   },
   {
     icon: Headphones,
-    title: 'Lifetime Support',
+    title: 'Product Questions',
     description: 'Our team of astronomy enthusiasts is always here to help. Questions about gear, observing, or anything cosmic — just ask.',
   },
 ];

@@ -31,8 +31,8 @@ export default function BestSellers() {
           className="flex flex-col md:flex-row md:items-end justify-between mb-12"
         >
           <div>
-            <p className="text-gold text-sm font-mono uppercase tracking-[0.3em] mb-3">Top Rated</p>
-            <h2 className="font-display text-3xl md:text-5xl font-bold text-starlight">Best Sellers</h2>
+            <p className="text-gold text-sm font-mono uppercase tracking-[0.3em] mb-3">Explore Our Selection</p>
+            <h2 className="font-display text-3xl md:text-5xl font-bold text-starlight">Featured Products</h2>
           </div>
           <Link href="/shop" className="text-gold hover:gold-light text-sm font-medium flex items-center gap-1 mt-4 md:mt-0">
             View All Products

@@ -76,16 +76,17 @@ export const NAV_LINKS = [
 ];
 
 export const COMPANY = {
-  name: 'Stellar Haven',
+  name: 'KAVIRO TRADING LLC',
   slogan: 'Explore The Universe From Home',
-  email: 'support@stellarhaven.com',
-  phone: '+1 (720) 555-0142',
-  address: '1801 Broadway St, Suite 200',
-  city: 'Denver',
-  state: 'CO',
-  zip: '80202',
+  email: 'support@kavirotrading.com',
+  phone: '',
+  address: '10421 S JORDAN GATEWAY STE 1067',
+  city: 'SOUTH JORDAN',
+  state: 'UT',
+  zip: '84095',
   country: 'United States',
-  domain: 'stellarhaven.com',
+  domain: 'kavirotrading.com',
+  registeredOn: 'September 10, 2026',
 };
 
 export const FEATURED_PRODUCTS_SLUGS = [

@@ -11,7 +11,7 @@ export async function generateMetadata({ params }: { params: Promise<{ category:
   const { category } = await params;
   const cat = CATEGORIES.find((c) => c.slug === category);
   return {
-    title: cat ? `${cat.name} — Stellar Haven` : 'Shop — Stellar Haven',
+    title: cat ? `${cat.name} — KAVIRO TRADING LLC` : 'Shop — KAVIRO TRADING LLC',
     description: cat?.description || 'Browse our astronomy collection.',
   };
 }

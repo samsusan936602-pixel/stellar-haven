@@ -2,7 +2,7 @@ import type { Metadata } from 'next';
 import AuthClient from './AuthClient';
 
 export const metadata: Metadata = {
-  title: 'Login — Stellar Haven',
+  title: 'Login — KAVIRO TRADING LLC',
   description: 'Sign in to your account.',
 };
 

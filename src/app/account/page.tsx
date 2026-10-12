@@ -6,7 +6,9 @@ import { useAuth } from '@/context/AuthContext';
 import { User, Mail, MapPin, Package, LogOut } from 'lucide-react';
 
 export default function AccountPage() {
-  const { user, logout } = useAuth();
+  const { user, logout, isLoading } = useAuth();
+
+  if (isLoading) return <div className="pt-32 container-custom text-starlight">Loading account...</div>;
 
   if (!user) {
     return (
@@ -41,23 +43,7 @@ export default function AccountPage() {
           </button>
         </motion.div>
 
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-          <Link href="/account/orders" className="glass-card rounded-lg p-6 hover-glow transition-all">
-            <Package size={24} className="text-gold mb-3" />
-            <h3 className="text-starlight font-medium mb-1">Order History</h3>
-            <p className="text-silver/50 text-sm">View your past orders</p>
-          </Link>
-          <div className="glass-card rounded-lg p-6">
-            <MapPin size={24} className="text-gold mb-3" />
-            <h3 className="text-starlight font-medium mb-1">Addresses</h3>
-            <p className="text-silver/50 text-sm">Manage shipping addresses</p>
-          </div>
-          <div className="glass-card rounded-lg p-6">
-            <Mail size={24} className="text-gold mb-3" />
-            <h3 className="text-starlight font-medium mb-1">Preferences</h3>
-            <p className="text-silver/50 text-sm">Newsletter and settings</p>
-          </div>
-        </div>
+        <Link href="/contact" className="btn-outline inline-block">Contact Support</Link>
       </div>
     </div>
   );

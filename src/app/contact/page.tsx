@@ -2,23 +2,16 @@
 
 import { useState } from 'react';
 import { motion } from 'framer-motion';
-import { Mail, Phone, MapPin, Send } from 'lucide-react';
+import { Mail, MapPin, Send } from 'lucide-react';
 import { COMPANY } from '@/lib/constants';
-import { useToast } from '@/context/ToastContext';
 
 export default function ContactPage() {
-  const { showToast } = useToast();
   const [form, setForm] = useState({ name: '', email: '', subject: '', message: '' });
-  const [sending, setSending] = useState(false);
+  const sending = false;
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    setSending(true);
-    setTimeout(() => {
-      showToast('Message sent! We\'ll be in touch soon.');
-      setForm({ name: '', email: '', subject: '', message: '' });
-      setSending(false);
-    }, 1500);
+    window.location.href = `mailto:${COMPANY.email}?subject=${encodeURIComponent(form.subject)}&body=${encodeURIComponent(`Name: ${form.name}\nEmail: ${form.email}\n\n${form.message}`)}`;
   };
 
   return (
@@ -44,11 +37,7 @@ export default function ContactPage() {
               <h3 className="text-starlight font-medium mb-1">Email</h3>
               <p className="text-silver/60 text-sm">{COMPANY.email}</p>
             </div>
-            <div className="glass-card rounded-lg p-6">
-              <Phone size={24} className="text-gold mb-3" />
-              <h3 className="text-starlight font-medium mb-1">Phone</h3>
-              <p className="text-silver/60 text-sm">{COMPANY.phone}</p>
-            </div>
+
             <div className="glass-card rounded-lg p-6">
               <MapPin size={24} className="text-gold mb-3" />
               <h3 className="text-starlight font-medium mb-1">Address</h3>
@@ -101,7 +90,7 @@ export default function ContactPage() {
                 required
               />
               <button type="submit" disabled={sending} className="btn-gold w-full flex items-center justify-center gap-2">
-                <Send size={18} /> {sending ? 'Sending...' : 'Send Message'}
+                <Send size={18} /> {sending ? 'Sending...' : 'Open Email Draft'}
               </button>
             </motion.form>
           </div>

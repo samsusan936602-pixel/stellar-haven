@@ -28,15 +28,11 @@ export async function apiRequest<T>(
   const config: RequestInit = {
     method,
     headers: requestHeaders,
+    credentials: 'same-origin',
   };
 
   if (body !== undefined) {
     config.body = JSON.stringify(body);
-  }
-
-  // If no API base URL configured, throw to let callers fall back to static data
-  if (!API_BASE_URL) {
-    throw new Error('API_URL_NOT_CONFIGURED');
   }
 
   const response = await fetch(`${API_BASE_URL}${endpoint}`, config);

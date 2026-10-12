@@ -1,10 +1,2 @@
-import { Suspense } from 'react';
-import SuccessContent from './SuccessContent';
-
-export default function SuccessPage() {
-  return (
-    <Suspense fallback={<div className="pt-32 pb-20 min-h-screen flex items-center justify-center"><p className="text-silver">Loading...</p></div>}>
-      <SuccessContent />
-    </Suspense>
-  );
-}
+import Link from 'next/link';
+export default function SuccessPage() { return <div className="pt-32 pb-20 container-custom min-h-screen"><h1 className="font-display text-3xl text-starlight mb-6">Order Confirmation</h1><p className="text-silver/70 mb-6">No order has been placed. Online payments are not available yet. Your order will only be confirmed after a successful payment once checkout is enabled.</p><Link className="btn-gold" href="/contact">Contact Support</Link></div>; }

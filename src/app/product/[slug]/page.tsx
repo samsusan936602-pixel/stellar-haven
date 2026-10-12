@@ -10,7 +10,7 @@ export async function generateMetadata({ params }: { params: Promise<{ slug: str
   const { slug } = await params;
   const product = getAllProducts().find((p) => p.slug === slug);
   return {
-    title: product ? `${product.title} — Stellar Haven` : 'Product — Stellar Haven',
+    title: product ? `${product.title} — KAVIRO TRADING LLC` : 'Product — KAVIRO TRADING LLC',
     description: product?.shortDescription || 'Premium astronomy product.',
   };
 }

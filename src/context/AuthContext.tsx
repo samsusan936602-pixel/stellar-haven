@@ -22,64 +22,21 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [isLoading, setIsLoading] = useState(true);
 
   useEffect(() => {
-    try {
-      const savedToken = localStorage.getItem('stellar-token');
-      const savedUser = localStorage.getItem('stellar-user');
-      if (savedToken && savedUser) {
-        setToken(savedToken);
-        setUser(JSON.parse(savedUser));
-      }
-    } catch {
-      // ignore
-    }
-    setIsLoading(false);
+    localStorage.removeItem('stellar-token');
+    localStorage.removeItem('stellar-user');
+    authApi.getProfile('').then((profile) => { setUser(profile); setToken('cookie-session'); }).catch(() => {}).finally(() => setIsLoading(false));
   }, []);
 
   const login = async (email: string, password: string) => {
-    try {
-      const res = await authApi.login({ email, password });
-      setUser(res.user);
-      setToken(res.token);
-      localStorage.setItem('stellar-token', res.token);
-      localStorage.setItem('stellar-user', JSON.stringify(res.user));
-    } catch (err) {
-      if ((err as Error).message === 'API_URL_NOT_CONFIGURED') {
-        const localUser: User = { id: 'local-' + Date.now(), email, firstName: 'User', lastName: '', token: 'local-session' };
-        setUser(localUser);
-        setToken('local-session');
-        localStorage.setItem('stellar-token', 'local-session');
-        localStorage.setItem('stellar-user', JSON.stringify(localUser));
-      } else {
-        throw err;
-      }
-    }
+    const res = await authApi.login({ email, password });
+    setUser(res.user); setToken('cookie-session');
   };
-
   const register = async (email: string, password: string, firstName: string, lastName: string) => {
-    try {
-      const res = await authApi.register({ email, password, firstName, lastName });
-      setUser(res.user);
-      setToken(res.token);
-      localStorage.setItem('stellar-token', res.token);
-      localStorage.setItem('stellar-user', JSON.stringify(res.user));
-    } catch (err) {
-      if ((err as Error).message === 'API_URL_NOT_CONFIGURED') {
-        const localUser: User = { id: 'local-' + Date.now(), email, firstName, lastName, token: 'local-session' };
-        setUser(localUser);
-        setToken('local-session');
-        localStorage.setItem('stellar-token', 'local-session');
-        localStorage.setItem('stellar-user', JSON.stringify(localUser));
-      } else {
-        throw err;
-      }
-    }
+    const res = await authApi.register({ email, password, firstName, lastName });
+    setUser(res.user); setToken('cookie-session');
   };
-
   const logout = () => {
-    setUser(null);
-    setToken(null);
-    localStorage.removeItem('stellar-token');
-    localStorage.removeItem('stellar-user');
+    authApi.logout('').then(() => { setUser(null); setToken(null); }).catch(() => window.alert('Sign out failed. Please try again.'));
   };
 
   return (

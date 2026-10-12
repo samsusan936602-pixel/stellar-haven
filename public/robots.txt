@@ -1,4 +1,4 @@
 User-agent: *
 Allow: /
 
-Sitemap: https://stellarhaven.com/sitemap.xml
+Sitemap: https://kavirotrading.com/sitemap.xml

@@ -43,7 +43,7 @@ export default function Header() {
                 <line x1="24" y1="16" x2="30" y2="16" stroke="#E0B860" strokeWidth="1" />
               </svg>
             </div>
-            <span className="font-display text-xl font-bold text-starlight tracking-wide">Stellar Haven</span>
+            <span className="font-display text-xl font-bold text-starlight tracking-wide">Kaviro Trading</span>
           </Link>
 
           {/* Desktop Nav */}
@@ -103,7 +103,8 @@ export default function Header() {
             >
               <Search size={20} />
             </button>
-            <Link href="/login" className="text-silver hover:text-gold transition-colors p-1 hidden sm:block" aria-label="Account">
+
+            <Link href="/login" className="text-silver hover:text-gold transition-colors p-1" aria-label="Account">
               <User size={20} />
             </Link>
             <button
@@ -188,9 +189,7 @@ export default function Header() {
               </div>
             </div>
             <div className="px-6 pb-6 border-t border-silver/10 pt-4">
-              <Link href="/login" onClick={() => setMobileMenuOpen(false)} className="flex items-center gap-2 text-silver hover:text-gold">
-                <User size={18} /> Login / Register
-              </Link>
+
             </div>
           </div>
         </div>

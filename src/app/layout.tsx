@@ -31,20 +31,21 @@ const spaceGrotesk = Space_Grotesk({
 });
 
 export const metadata: Metadata = {
-  metadataBase: new URL('https://stellarhaven.com'),
-  title: 'Stellar Haven — Explore The Universe From Home',
+  icons: { icon: '/favicon.svg' },
+  metadataBase: new URL('https://kavirotrading.com'),
+  title: 'KAVIRO TRADING LLC — Explore The Universe From Home',
   description: 'Premium accessories for stargazers, collectors, and curious minds. Star maps, astronomy journals, telescope accessories, space decor, and more.',
   keywords: ['astronomy', 'stargazing', 'telescope accessories', 'star maps', 'space decor', 'astronomy journal', 'moon lamp'],
   openGraph: {
-    title: 'Stellar Haven — Explore The Universe From Home',
+    title: 'KAVIRO TRADING LLC — Explore The Universe From Home',
     description: 'Premium accessories for stargazers, collectors, and curious minds.',
     type: 'website',
-    siteName: 'Stellar Haven',
-    url: 'https://stellarhaven.com',
+    siteName: 'KAVIRO TRADING LLC',
+    url: 'https://kavirotrading.com',
   },
   twitter: {
     card: 'summary_large_image',
-    title: 'Stellar Haven — Explore The Universe From Home',
+    title: 'KAVIRO TRADING LLC — Explore The Universe From Home',
     description: 'Premium accessories for stargazers, collectors, and curious minds.',
   },
   robots: {

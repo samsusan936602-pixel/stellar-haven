@@ -3,7 +3,7 @@ import { Suspense } from 'react';
 import ShopClient from './ShopClient';
 
 export const metadata: Metadata = {
-  title: 'Shop — Stellar Haven',
+  title: 'Shop — KAVIRO TRADING LLC',
   description: 'Browse our full collection of premium astronomy accessories, stargazing gear, space decor, and educational kits.',
 };
 

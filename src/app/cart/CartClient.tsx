@@ -115,22 +115,18 @@ export default function CartClient() {
                 </div>
                 <div className="flex justify-between text-sm">
                   <span className="text-silver/60">Shipping</span>
-                  <span className="text-starlight">{subtotal >= 75 ? 'Free' : formatPrice(7.99)}</span>
+                  <span className="text-starlight">Not yet calculated</span>
                 </div>
                 <div className="flex justify-between text-sm">
-                  <span className="text-silver/60">Tax (estimated)</span>
-                  <span className="text-starlight">{formatPrice(subtotal * 0.08)}</span>
+                  <span className="text-silver/60">Taxes</span>
+                  <span className="text-starlight">Not yet calculated</span>
                 </div>
                 <div className="flex justify-between text-base font-bold border-t border-silver/10 pt-3">
-                  <span className="text-starlight">Total</span>
-                  <span className="text-gold">{formatPrice(subtotal + (subtotal >= 75 ? 0 : 7.99) + subtotal * 0.08)}</span>
+                  <span className="text-starlight">Listed subtotal</span>
+                  <span className="text-gold">{formatPrice(subtotal)}</span>
                 </div>
               </div>
-              {subtotal < 75 && (
-                <p className="text-silver/50 text-xs mb-4 text-center">
-                  Add {formatPrice(75 - subtotal)} more for free shipping!
-                </p>
-              )}
+
               <Link href="/checkout" className="btn-gold w-full flex items-center justify-center gap-2">
                 Checkout <ArrowRight size={18} />
               </Link>

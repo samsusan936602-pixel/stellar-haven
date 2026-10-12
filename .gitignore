@@ -15,3 +15,15 @@ output/image-audit/
 output/playwright/
 output/*.html
 output/*.log
+
+# Local access credentials and generated Python cache
+.local-access/
+__pycache__/
+*.py[cod]
+.env
+.env.*
+*.key
+*.sqlite
+*.sqlite-*
+*.db
+

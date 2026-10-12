@@ -26,7 +26,7 @@ export const authApi = {
     apiClient.post<AuthResponse>('/api/auth/register', payload),
 
   logout: (token: string) =>
-    apiClient.post<{ success: boolean }>('/api/auth/logout', undefined, token),
+    apiClient.post<{ success: boolean }>('/api/auth/logout', {}, token),
 
   getProfile: (token: string) =>
     apiClient.get<User>('/api/auth/me', token),

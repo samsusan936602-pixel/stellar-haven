@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "runId": "run-2026-07-31T10-09-03-696Z-7ff8ea94",
+  "createdAt": "2026-07-31T10:09:03.705Z",
+  "status": "discovered",
+  "entries": [],
+  "errors": [],
+  "products": {
+    "backup": "products.json",
+    "existed": false,
+    "staged": "products.json"
+  },
+  "images": []
+}

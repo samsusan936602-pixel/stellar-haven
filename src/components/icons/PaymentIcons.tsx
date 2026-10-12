@@ -52,13 +52,13 @@ export function DiscoverIcon({ className = '' }: IconProps) {
 export function PaymentRow({ className = '' }: IconProps) {
   return (
     <div
-      className={`flex flex-col items-end gap-2 sm:flex-row sm:items-center sm:gap-3 ${className}`}
+      className={`flex flex-col items-center gap-2 sm:flex-row sm:items-center sm:gap-3 ${className}`}
       role="group"
-      aria-label="Cards accepted: Visa, Mastercard, American Express, Discover"
+      aria-label="Payment methods preview: Visa, Mastercard, American Express, Discover"
     >
       <span className="flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-[0.16em] text-silver/50">
         <ShieldCheck size={14} strokeWidth={1.8} className="text-gold/80" aria-hidden="true" />
-        Cards accepted
+        Payment methods
       </span>
       <span className="hidden h-5 w-px bg-silver/20 sm:block" aria-hidden="true" />
       <div className="flex items-center gap-1.5">

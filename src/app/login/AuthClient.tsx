@@ -10,6 +10,7 @@ import { Mail, Lock, User } from 'lucide-react';
 
 export default function AuthClient({ mode }: { mode: 'login' | 'register' }) {
   const { login, register } = useAuth();
+  const authAvailable = true;
   const { showToast } = useToast();
   const router = useRouter();
   const [isLoading, setIsLoading] = useState(false);
@@ -26,9 +27,9 @@ export default function AuthClient({ mode }: { mode: 'login' | 'register' }) {
         await register(form.email, form.password, form.firstName, form.lastName);
         showToast('Account created successfully!');
       }
-      router.push('/');
-    } catch {
-      showToast(mode === 'login' ? 'Login failed' : 'Registration failed', 'error');
+      router.push('/account/');
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : 'Unable to sign in. Please try again.', 'error');
       setIsLoading(false);
     }
   };
@@ -53,10 +54,11 @@ export default function AuthClient({ mode }: { mode: 'login' | 'register' }) {
             {mode === 'login' ? 'Welcome Back' : 'Create Account'}
           </h1>
           <p className="text-silver/50 text-sm mt-2">
-            {mode === 'login' ? 'Sign in to continue your journey' : 'Join the Stellar Haven community'}
+            {mode === 'login' ? 'Sign in to continue your journey' : 'Join the KAVIRO TRADING LLC community'}
           </p>
         </div>
 
+        {!authAvailable && <p role="status" className="text-silver/70 text-sm mb-6">Account sign-in and registration are not available yet. For assistance, <Link href="/contact" className="text-gold">contact support</Link>.</p>}
         <form onSubmit={handleSubmit} className="space-y-4">
           {mode === 'register' && (
             <div className="grid grid-cols-2 gap-3">
@@ -95,15 +97,17 @@ export default function AuthClient({ mode }: { mode: 'login' | 'register' }) {
             <input
               className="input-field pl-10"
               type="password"
-              placeholder="Password"
+              placeholder={mode === 'register' ? 'Password (at least 12 characters)' : 'Password'}
               value={form.password}
               onChange={(e) => setForm({ ...form, password: e.target.value })}
               required
-              minLength={6}
+              minLength={mode === 'register' ? 12 : 1}
+              maxLength={256}
+              autoComplete={mode === 'register' ? 'new-password' : 'current-password'}
             />
           </div>
 
-          <button type="submit" disabled={isLoading} className="btn-gold w-full">
+          <button type="submit" disabled={isLoading || !authAvailable} className="btn-gold w-full">
             {isLoading ? 'Please wait...' : mode === 'login' ? 'Sign In' : 'Create Account'}
           </button>
         </form>

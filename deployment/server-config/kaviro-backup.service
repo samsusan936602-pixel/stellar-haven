@@ -1,0 +1,7 @@
+[Unit]
+Description=Back up Kaviro accounts locally
+[Service]
+Type=oneshot
+User=kaviro
+ExecStart=/usr/bin/python3 /opt/kaviro/backup.py
+UMask=0077

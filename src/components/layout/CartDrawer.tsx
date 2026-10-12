@@ -96,14 +96,14 @@ export default function CartDrawer() {
             </div>
             <div className="flex justify-between text-sm">
               <span className="text-silver/70">Shipping</span>
-              <span className="text-starlight">Calculated at checkout</span>
+              <span className="text-starlight">Not yet calculated</span>
             </div>
             <div className="flex justify-between text-base font-bold border-t border-silver/10 pt-3">
               <span className="text-starlight">Total</span>
               <span className="text-gold">{formatPrice(subtotal)}</span>
             </div>
             <Link href="/checkout" onClick={closeDrawer} className="btn-gold w-full">
-              Proceed to Checkout
+              Request Availability
             </Link>
             <Link href="/cart" onClick={closeDrawer} className="btn-outline w-full">
               View Full Cart
